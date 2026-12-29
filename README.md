@@ -1,22 +1,30 @@
 # Head-Fi for Android (Unofficial)
 
+[![Head-Fi for Android v2.3.0 by areyouanand, showing a headphone discussion in the native reader](docs/showcase/head-fi-forum-banner.jpg)](docs/showcase/01-head-fi.jpg)
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/areyouanand/headfi-unofficial?label=APK%20release)](https://github.com/areyouanand/headfi-unofficial/releases/latest)
 
-> **⚠️ Unofficial app — built for personal convenience.**
-> This is a free, unofficial Android client for browsing [Head-Fi.org](https://www.head-fi.org/).
-> It is **not** affiliated with, endorsed by, sponsored by, or connected to Head-Fi.org,
-> its staff, or its community team in any way. "Head-Fi" and the Head-Fi logo are the
-> property of their respective owners. This project pairs a native reader with the
-> website for a mobile browsing experience. Use at your own risk.
+Read [Head-Fi](https://www.head-fi.org/) discussions, quote members across pages, browse Classifieds and send messages from a native Android app. Switch to the full website with the same sign-in whenever you need it.
 
----
+**[Download the latest APK](https://github.com/areyouanand/headfi-unofficial/releases/latest)** · Android 8.0 or newer · [Signing notes](#about-the-committed-signing-key)
 
-## Android 2.3.0
+Developed by [areyouanand](https://github.com/areyouanand). Open **Profile → Settings → About Head-Fi** to see your installed build or check for updates.
 
-Read discussions in a native Kotlin and Jetpack Compose interface or use Head-Fi's complete website with the same login. The app respects your site permissions and requires Android 8.0 or newer.
+> This free, open-source Android client is independent of Head-Fi.org. Head-Fi.org and its staff do not sponsor or endorse it. The Head-Fi name and logo belong to their respective owners. Use at your own risk.
 
-Developed by [areyouanand](https://github.com/areyouanand). Download the signed APK from [GitHub Releases](https://github.com/areyouanand/headfi-unofficial/releases/latest). Open **Profile → Settings → About Head-Fi** to see the installed version and build or check for a newer release.
+## Inside the app
+
+<p align="center">
+  <a href="docs/showcase/02-reading.jpg"><img src="docs/showcase/02-reading.jpg" alt="The same headphone discussion in the light and dark themes" width="49%"></a>
+  <a href="docs/showcase/03-replies.jpg"><img src="docs/showcase/03-replies.jpg" alt="A reply quoting two members, with autosave and rich-text formatting controls" width="49%"></a>
+</p>
+<p align="center">
+  <a href="docs/showcase/04-classifieds.jpg"><img src="docs/showcase/04-classifieds.jpg" alt="Headphone and DAC listings in Classifieds beside a group conversation" width="49%"></a>
+  <a href="docs/showcase/05-polls.jpg"><img src="docs/showcase/05-polls.jpg" alt="Poll results with vote percentages and the post reaction picker" width="49%"></a>
+</p>
+
+*Select an image to enlarge it or [open the portrait cover](docs/showcase/01-head-fi.jpg). The app screens use fictional posts, messages and listings with illustrative product images. Available actions depend on your Head-Fi permissions.*
 
 ### New in 2.3.0
 
