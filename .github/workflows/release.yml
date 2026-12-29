@@ -35,10 +35,9 @@ jobs:
           # Commit-count is not monotonic: a hotfix tagged on `stable` after
           # `main` has advanced would produce a lower code than an already
           # published APK, and Android would refuse to install over it. The
-          # workflow run number only ever grows. +1000 keeps CI builds above the
-          # local side-loaded development builds (which reached code 148 during
-          # the v1.7.0 cycle); local builds must stay well below this offset.
-          echo "code=$(( GITHUB_RUN_NUMBER + 1000 ))" >> "$GITHUB_OUTPUT"
+          # workflow run number only ever grows. Local 2.3.0 previews reached
+          # code 1023, above the previous CI range. Reserve 2000+ for releases.
+          echo "code=$(( GITHUB_RUN_NUMBER + 2000 ))" >> "$GITHUB_OUTPUT"
 
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --no-daemon
@@ -82,4 +81,5 @@ jobs:
             |---|---|
             | **Version** | ${{ steps.version.outputs.name }} (versionCode ${{ steps.version.outputs.code }}) |
             | **Requires** | Android 8.0+ (best on Android 12+ with Material You) |
+            | **Developer** | [areyouanand](https://github.com/areyouanand) |
             | **Signed with** | The project's committed release key — installs/updates cleanly over previous releases |

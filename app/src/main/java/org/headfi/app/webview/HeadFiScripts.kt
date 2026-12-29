@@ -1,199 +1,236 @@
 package org.headfi.app.webview
 
-object HeadFiScripts {
-
-    /**
-     * JavaScript injected on page finish to:
-     * 1. Automatically check the "Stay logged in" (`remember`) checkbox on any Head-Fi login form
-     *    or modal overlay so the `xf_user` cookie is always issued for long-term persistence.
-     * 2. Inspect XenForo 2.3's DOM and `XF.config` to report login state, username, avatar,
-     *    unread alerts, and unread conversations back to the native Material 3 shell.
-     * 3.Optionally apply a clean dark/AMOLED stylesheet and hide intrusive ad placeholders.
-     */
-    fun buildPageEnhancementScript(
-        enableDarkCss: Boolean,
-        amoledBlack: Boolean,
-        adBlockerEnabled: Boolean
-    ): String {
-        val bgPrimary = if (amoledBlack) "#000000" else "#111318"
-        val bgSurface = if (amoledBlack) "#0A0C10" else "#1B1E26"
-        val bgElevated = if (amoledBlack) "#12151C" else "#232731"
-        val borderSubtle = if (amoledBlack) "#1F2430" else "#2E3340"
-
+/**
+ * Decorate only the site chrome. XenForo owns every form, overlay, navigation
+ * item, editor and user preference, including the "Stay logged in" checkbox.
+ */
+internal object HeadFiScripts {
+    fun page(dark: Boolean, black: Boolean, blockAds: Boolean, original: Boolean): String {
+        val css = if (original) "" else buildString {
+            append(styles(dark, black))
+            if (blockAds) append(AD_SPACE)
+        }
         return """
-        (function() {
-            try {
-                // 1. Auto-enable "Stay logged in" on login forms & XenForo overlays
-                function enforceRememberMe() {
-                    var checkboxes = document.querySelectorAll('input[name="remember"], input[type="checkbox"][name*="remember"]');
-                    for (var i = 0; i < checkboxes.length; i++) {
-                        if (!checkboxes[i].checked) {
-                            checkboxes[i].checked = true;
-                            checkboxes[i].setAttribute('checked', 'checked');
-                        }
-                    }
+            (function () {
+              if (window.top !== window ||
+                  (location.origin !== 'https://www.head-fi.org' &&
+                   location.origin !== 'https://head-fi.org')) return;
+              var root = document.documentElement;
+              if (!root || !document.body ||
+                  root.dataset.template === 'hfbot_challenge_widget' ||
+                  document.body.dataset.template === 'hfbot_challenge_widget' ||
+                  document.querySelector('#challenge-form')) return;
+
+              var id = 'headfi-android-theme';
+              var style = document.getElementById(id);
+              var css = `$css`;
+              if (!css) {
+                if (style) style.remove();
+              } else {
+                if (!style) {
+                  style = document.createElement('style');
+                  style.id = id;
+                  (document.head || root).appendChild(style);
                 }
-                enforceRememberMe();
+                if (style.textContent !== css) style.textContent = css;
+              }
 
-                // Observe dynamically opened XenForo login overlays
-                if (!window.__headfiObserverAttached && window.MutationObserver) {
-                    window.__headfiObserverAttached = true;
-                    var observer = new MutationObserver(function() {
-                        enforceRememberMe();
-                    });
-                    if (document.body) {
-                        observer.observe(document.body, { childList: true, subtree: true });
-                    }
+              // Don't report a guest session from an interstitial or an attachment.
+              if (!root.hasAttribute('data-logged-in') &&
+                  !(window.XF && XF.config && XF.config.userId != null)) return;
+              function snapshot() {
+                var config = (window.XF && XF.config) || {};
+                var signedIn = root.dataset.loggedIn === 'true' || config.userId > 0;
+                var counts = config.visitorCounts || {};
+                var member = document.querySelector('.p-navgroup-link--user');
+                var name = member && member.querySelector('.p-navgroup-linkText');
+                var avatar = member && member.querySelector('.avatar img');
+                function count(selector, fallback) {
+                  var badge = document.querySelector(selector);
+                  var value = badge && badge.getAttribute('data-badge');
+                  return parseInt(value != null ? value : fallback, 10) || 0;
                 }
+                return {
+                  signedIn: Boolean(signedIn),
+                  username: signedIn && name ? name.textContent.trim() : '',
+                  userId: signedIn ? Number(config.userId || (member && member.dataset.userId) || 0) : 0,
+                  avatar: signedIn && avatar ? avatar.src : '',
+                  alerts: signedIn ? count('.p-navgroup-link--alerts', counts.alerts_unviewed) : 0,
+                  messages: signedIn ? count('.p-navgroup-link--conversations', counts.conversations_unread) : 0
+                };
+              }
 
-                // 1b. Report document scrolling so the native smart auto-hiding
-                //     toolbars keep working even when the WebView view itself does
-                //     not emit scroll changes (fixed layouts / custom scrollers).
-                if (!window.__headfiScrollAttached && window.addEventListener) {
-                    window.__headfiScrollAttached = true;
-                    window.__headfiLastScrollY = Math.round(window.scrollY || window.pageYOffset || 0);
-                    var scrollPending = false;
-                    window.addEventListener('scroll', function() {
-                        if (scrollPending) { return; }
-                        scrollPending = true;
-                        var report = function() {
-                            scrollPending = false;
-                            var y = Math.round(window.scrollY || window.pageYOffset || 0);
-                            var prev = window.__headfiLastScrollY;
-                            if (y !== prev) {
-                                window.__headfiLastScrollY = y;
-                                if (window.HeadFiBridge && window.HeadFiBridge.onPageScrolled) {
-                                    window.HeadFiBridge.onPageScrolled(y, prev);
-                                }
-                            }
-                        };
-                        if (window.requestAnimationFrame) {
-                            window.requestAnimationFrame(report);
-                        } else {
-                            report();
-                        }
-                    }, { passive: true });
-                }
-
-                // 2. Extract XenForo 2.3 session state for the native M3 UI
-                var htmlEl = document.documentElement;
-                var loggedInAttr = htmlEl ? htmlEl.getAttribute('data-logged-in') : 'false';
-                var isLoggedIn = (loggedInAttr === 'true') || (window.XF && window.XF.config && window.XF.config.userId > 0);
-
-                var username = '';
-                var avatarUrl = '';
-                var unreadAlerts = 0;
-                var unreadConvs = 0;
-
-                var accountEl = document.querySelector('.p-navgroup-link--user .p-navgroup-linkText');
-                if (accountEl && accountEl.textContent) {
-                    username = accountEl.textContent.trim();
-                }
-                var avatarImg = document.querySelector('.p-navgroup-link--user .avatar img, .avatar--xxs img');
-                if (avatarImg && avatarImg.src) {
-                    avatarUrl = avatarImg.src;
-                }
-
-                if (window.XF && window.XF.config && window.XF.config.visitorCounts) {
-                    unreadAlerts = parseInt(window.XF.config.visitorCounts.alerts_unviewed || '0', 10) || 0;
-                    unreadConvs = parseInt(window.XF.config.visitorCounts.conversations_unread || '0', 10) || 0;
-                } else {
-                    var alertBadge = document.querySelector('.p-navgroup-link--alerts');
-                    if (alertBadge) {
-                        unreadAlerts = parseInt(alertBadge.getAttribute('data-badge') || '0', 10) || 0;
-                    }
-                    var convBadge = document.querySelector('.p-navgroup-link--conversations');
-                    if (convBadge) {
-                        unreadConvs = parseInt(convBadge.getAttribute('data-badge') || '0', 10) || 0;
-                    }
-                }
-
-                if (window.HeadFiBridge && window.HeadFiBridge.onXenForoStateDetected) {
-                    window.HeadFiBridge.onXenForoStateDetected(
-                        Boolean(isLoggedIn),
-                        username || '',
-                        avatarUrl || '',
-                        unreadAlerts,
-                        unreadConvs
-                    );
-                }
-
-                // 3. Inject custom CSS for Ad-Placeholder Cleanup & Dark Mode
-                var styleId = 'headfi-native-m3-style';
-                var existingStyle = document.getElementById(styleId);
-                if (!existingStyle) {
-                    existingStyle = document.createElement('style');
-                    existingStyle.id = styleId;
-                    (document.head || document.documentElement).appendChild(existingStyle);
-                }
-
-                var cssRules = '';
-
-                if ($adBlockerEnabled) {
-                    cssRules += `
-                        #ultra_leaderboard_1, #ultra_leaderboard_2,
-                        #sidekick_mobile_1, #sidekick_mobile_2,
-                        .head-fi_spnsr_dfp_takeover_layer,
-                        .head-fi_spnsr_flxbx_sdbr,
-                        .head-fi_spnsr_flxbx_bnnr,
-                        .head-fi_spnsr_flxbx_flld,
-                        .js-installPromptContainer,
-                        .offCanvasMenu-installBanner {
-                            display: none !important;
-                        }
-                    `;
-                }
-
-                // Head-Fi's own header is intentionally left alone. The app used to
-                // offer a "hide the site header" option, but the site's header is part
-                // of how Head-Fi presents itself and hiding it produced a half-hidden
-                // result (a second logo lives in the sticky nav).
-
-                // Do not override the Cloudflare Turnstile bot challenge widget if active
-                var isBotChallenge = document.body && document.body.getAttribute('data-template') === 'hfbot_challenge_widget';
-                if ($enableDarkCss && !isBotChallenge) {
-                    cssRules += `
-                        :root {
-                            color-scheme: dark !important;
-                        }
-                        html, body, .p-pageWrapper, .p-body, .p-body-inner, #mainbody-actual {
-                            background-color: $bgPrimary !important;
-                            color: #E3E6EE !important;
-                        }
-                        .block-container, .message-inner, .message-cell, .message-cell--main,
-                        .message-cell--user, .structItemContainer, .structItem, .node-body,
-                        .block-body, .block-row, .p-nav, .p-sectionLinks, .menu-content,
-                        .offCanvasMenu-content, .overlay-container, .overlay, .p-footer,
-                        .head-fi_background-solid, .bbCodeBlock, .bbCodeBlock-content,
-                        .bbCodeBlock-title, .input, textarea, select, .fr-box, .fr-wrapper, .fr-toolbar {
-                            background-color: $bgSurface !important;
-                            color: #E3E6EE !important;
-                            border-color: $borderSubtle !important;
-                        }
-                        .block-header, .block-minorHeader, .block-filterBar, .p-title,
-                        .message-attribution, .tabs--standalone {
-                            background-color: $bgElevated !important;
-                            background-image: none !important;
-                            color: #F2F4F8 !important;
-                            border-color: $borderSubtle !important;
-                        }
-                        a:not(.button) {
-                            color: #93B8FF !important;
-                        }
-                        .p-title-value, .structItem-title a, .node-title a, h1, h2, h3, h4 {
-                            color: #F3F5FA !important;
-                        }
-                        .u-muted, .structItem-minor, .node-description, .pairs > dt {
-                            color: #9AA2B2 !important;
-                        }
-                    `;
-                }
-
-                existingStyle.textContent = cssRules;
-            } catch (err) {
-                console.log('HeadFi M3 script error:', err);
-            }
-        })();
+              if (window.HeadFiStatus && !window.__headFiStatusObserver) {
+                var observer = new MutationObserver(function () {
+                  window.HeadFiStatus.postMessage(JSON.stringify(snapshot()));
+                });
+                observer.observe(root, {
+                  attributes: true, subtree: true,
+                  attributeFilter: ['data-badge', 'data-logged-in']
+                });
+                window.__headFiStatusObserver = observer;
+              }
+              return snapshot();
+            })()
         """.trimIndent()
     }
+
+    private fun styles(dark: Boolean, black: Boolean): String {
+        val base = if (!dark) "#eff8f7" else if (black) "#000000" else "#0b1820"
+        val card = if (!dark) "#ffffff" else if (black) "#0b1013" else "#11252f"
+        val raised = if (!dark) "#e2f2f0" else "#19343d"
+        val text = if (!dark) "#142c32" else "#e5f6f7"
+        val muted = if (!dark) "#475f65" else "#aec5ca"
+        val accent = if (!dark) "#006d63" else "#7ce4d2"
+        val line = if (!dark) "#d2e4e3" else "#2a424b"
+        val glass = if (!dark) "rgba(252,255,255,.93)" else "rgba(14,34,44,.94)"
+        return """
+            html, body, body > div:not([class]):not([role]), .p-pageWrapper,
+            .p-body, .p-body-inner, #mainbody-actual, .p-body-content,
+            .p-body-pageContent, .head-fi_master_border:not(.p-title),
+            .block-outer, .block--scSearch, .block--hfcSearch,
+            .p-body-inner > .block, .p-body-inner > .block > .block-container,
+            .p-body > div:not([class]), .p-body-inner > div:not([class]),
+            .p-pageWrapper > div:not([class]), .p-body-pageContent > div:not([class]) {
+              background-color: $base !important;
+              color: $text !important;
+              border-color: $line !important;
+            }
+            .block--scSearch, .block--hfcSearch, .block--scSearch .block-container {
+              border-radius: 22px !important;
+              background-color: $raised !important;
+              color: $text !important;
+            }
+            .structItem-minor > a, .structItem-minor a:not(.button), .categoryList a:not(.button),
+            .p-body-sidebar .blockLink, .block--scSearch h1, .block--scSearch h2, .block--scSearch h3,
+            .block--scSearch .block-header, .block--hfcSearch h2,
+            .block-filterBar .filterBar-menuTrigger, .block-minorHeader a,
+            .p-body-sideNav .categoryList-link, .p-body-sideNav .blockLink, .block-body .categoryList-link,
+            .p-body-sidebar .block-body a:not(.button), .block-filterBar a:not(.button),
+            .p-body .block-row a:not(.button):not(.label), .p-body .contentRow-main > a:not(.button),
+            .p-body .bbWrapper a:not(.button):not(.label), .p-body .blockMessage a:not(.button) {
+              color: $accent !important;
+            }
+            .input::placeholder, .input input::placeholder, .inputGroup input::placeholder,
+            .block--scSearch input::placeholder, .block--hfcSearch input::placeholder {
+              color: $muted !important;
+              opacity: 1 !important;
+            }
+            .pageNav-jump, .pageNav-page, .pageNavSimple-el, .button.button--link,
+            .blockLink, .tabs .tabs-tab, .categoryList-count, .categoryList-label {
+              background: $raised !important;
+              color: $text !important;
+              border-color: $line !important;
+            }
+            .pageNav-page > a { color: inherit !important; }
+            .pageNav-page--current, .blockLink.is-selected, .tabs .tabs-tab.is-active {
+              color: #ffffff !important; background: #006d63 !important;
+            }
+            .p-body-inner .fr-wrapper, .p-body-inner .fr-element, .fr-toolbar, .fr-box,
+            .fr-toolbar .fr-command, .fr-popup .fr-command {
+              color: $text !important;
+              background-color: $card !important;
+              border-color: $line !important;
+            }
+            .fr-toolbar .fr-command svg path { fill: $text !important; }
+            .fr-toolbar .fr-command.fr-active svg path { fill: $accent !important; }
+            .p-body-inner .p-body-main {
+              background-color: $base !important;
+              color: $text !important;
+            }
+            .block-container, .blockMessage, .message-inner, .message-cell,
+            .structItemContainer, .structItem, .node-body, .block-body, .block-row,
+            .menu-content, .offCanvasMenu-content, .overlay, .overlay-title,
+            .head-fi_background-solid, .p-body-sidebar .block-container {
+              color: $text !important;
+              background-color: $card !important;
+              border-color: $line !important;
+            }
+            .block-container, .blockMessage, .menu-content, .overlay {
+              border-radius: 18px !important;
+              box-shadow: 0 4px 20px rgba(6,43,53,.065) !important;
+            }
+            .block-header, .block-minorHeader, .block-filterBar, .block-footer,
+            .message-attribution, .tabs--standalone, .bbCodeBlock, .bbCodeBlock-content,
+            .bbCodeBlock-title, .formRow > dt, .formSubmitRow-bar {
+              color: $text !important;
+              background: $raised !important;
+              border-color: $line !important;
+            }
+            .block-header:first-child, .block-minorHeader:first-child {
+              border-radius: 17px 17px 0 0 !important;
+            }
+            .p-nav, .p-sectionLinks, .p-footer {
+              background: #114349 !important;
+              color: #ebfffb !important;
+            }
+            .p-nav a:not(.button), .p-sectionLinks a:not(.button), .p-footer a:not(.button) {
+              color: inherit !important;
+            }
+            .p-navEl.is-selected {
+              background-color: #bcf2e8 !important;
+              color: #103d40 !important;
+              border-radius: 14px 14px 0 0;
+            }
+            .menu-content, .overlay-title {
+              background-color: $glass !important;
+              -webkit-backdrop-filter: blur(18px) saturate(130%);
+              backdrop-filter: blur(18px) saturate(130%);
+            }
+            .message-userDetails a.username:not([style]), .message-body a:not(.button),
+            .block-header a:not(.button), .node-title a, .structItem-title a:not(.label),
+            .p-breadcrumbs a, .contentRow-title a, .menu-linkRow, .menu-content a:not(.button) {
+              color: $accent !important;
+            }
+            .memberHeader-main, .memberHeader-content, .memberHeader-blurb,
+            .memberHeader-stats, .memberTooltip-header, .memberTooltip-body {
+              color: $text !important;
+              background-color: $card !important;
+              border-color: $line !important;
+            }
+            .memberHeader-content .pairs > dd, .memberHeader-content .u-dt,
+            .memberHeader-content .memberHeader-name, .memberHeader-content .userTitle {
+              color: $text !important;
+            }
+            .memberHeader-main .username:not([style]) { color: $accent !important; }
+            .p-body .p-title {
+              background: linear-gradient(120deg, $raised, $card) !important;
+              border: 1px solid $line !important;
+              border-radius: 18px !important;
+            }
+            .p-body .p-title-value, .p-body .p-title-value > a:not(.button) {
+              color: $text !important;
+              text-shadow: none !important;
+            }
+            .p-body .p-title-description, .p-description, .message-body, .message-name,
+            .node-title, .structItem-title, .formRow-label, .menu-header, .overlay-title {
+              color: $text !important;
+            }
+            .u-muted, .structItem-minor, .node-description, .pairs > dt, .message-attribution a {
+              color: $muted !important;
+            }
+            .button.button--primary:not([disabled]), a.button.button--primary {
+              background: #006d63 !important;
+              border-color: #006d63 !important;
+              color: #ffffff !important;
+              border-radius: 20px !important;
+            }
+            .input:not([type=color]), .inputGroup-text, .inputChoices .input, .inputGroup .input {
+              color-scheme: ${if (dark) "dark" else "light"};
+              background-color: $card !important;
+              border-color: $muted !important;
+              color: $text !important;
+            }
+            .input:focus-visible, button:focus-visible, a:focus-visible {
+              outline: 2px solid $accent;
+              outline-offset: 2px;
+            }
+        """.trimIndent()
+    }
+
+    private const val AD_SPACE = """
+        #ultra_leaderboard_1, #ultra_leaderboard_2, #sidekick_mobile_1, #sidekick_mobile_2,
+        .head-fi_spnsr_dfp_takeover_layer, .head-fi_spnsr_flxbx_sdbr,
+        .head-fi_spnsr_flxbx_bnnr, .head-fi_spnsr_flxbx_flld { display:none !important; }
+    """
 }

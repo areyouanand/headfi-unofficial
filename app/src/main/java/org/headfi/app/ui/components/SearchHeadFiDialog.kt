@@ -1,143 +1,109 @@
 package org.headfi.app.ui.components
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import java.net.URLEncoder
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.headfi.app.net.xenforo.XenForoUrls
+import org.headfi.app.ui.theme.GlassPanel
+import org.headfi.app.ui.theme.oceanBackground
+import org.headfi.app.webview.SiteLinks
 
-@OptIn(ExperimentalLayoutApi::class)
+internal fun searchTarget(query: String, titles: Boolean): String {
+    val term = query.trim()
+    if (term.isEmpty()) return "${XenForoUrls.BASE}/search/"
+    SiteLinks.internalUrl(term)?.let { return it }
+    return "${XenForoUrls.BASE}/search/search".toHttpUrl().newBuilder()
+        .addQueryParameter("keywords", term)
+        .apply { if (titles) addQueryParameter("c[title_only]", "1") }
+        .build().toString()
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AppSheet(title: String, close: () -> Unit, body: @Composable ColumnScope.() -> Unit) {
+    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface, dragHandle = null) {
+        Column(Modifier.fillMaxWidth().oceanBackground().imePadding().verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 9.dp)) {
+                Surface(Modifier.size(36.dp, 4.dp), shape = CircleShape, color = MaterialTheme.colorScheme.outlineVariant) {}
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                FilledTonalIconButton(onClick = close) { Icon(Icons.Outlined.Close, "Close") }
+            }
+            body()
+        }
+    }
+}
+
+@Composable
+internal fun SheetLink(title: String, icon: ImageVector, click: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = click).heightIn(min = 54.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 @Composable
 fun SearchHeadFiDialog(
     onDismiss: () -> Unit,
-    onExecuteSearchUrl: (String) -> Unit
+    onExecuteSearchUrl: (String) -> Unit,
+    onWebsite: (String) -> Unit
 ) {
-    var query by remember { mutableStateOf("") }
-    val focusRequester = remember { FocusRequester() }
-
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
-    }
-
-    val submitSearch = {
-        val trimmed = query.trim()
-        if (trimmed.isNotEmpty()) {
-            val encoded = URLEncoder.encode(trimmed, "UTF-8")
-            onExecuteSearchUrl("https://www.head-fi.org/search/search?keywords=$encoded")
-        } else {
-            onExecuteSearchUrl("https://www.head-fi.org/search/")
+    var query by rememberSaveable { mutableStateOf("") }
+    var titles by rememberSaveable { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+    val submit = { onExecuteSearchUrl(searchTarget(query, titles)) }
+    AppSheet("Search Head-Fi", onDismiss) {
+        LaunchedEffect(Unit) { focus.requestFocus() }
+        OutlinedTextField(
+            value = query, onValueChange = { query = it }, singleLine = true, shape = CircleShape,
+            modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            placeholder = { Text("Keywords or a Head-Fi link", maxLines = 1) },
+            leadingIcon = { Icon(Icons.Outlined.Search, null) },
+            trailingIcon = {
+                if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Close, "Clear search") }
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { submit() })
+        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            FilterChip(selected = titles, onClick = { titles = !titles }, label = { Text("Titles only") },
+                leadingIcon = if (titles) {{ Icon(Icons.Outlined.Check, null, Modifier.size(16.dp)) }} else null)
+            Spacer(Modifier.weight(1f))
+            Button(onClick = submit) { Text(if (query.isBlank()) "All filters" else "Search") }
         }
-        onDismiss()
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = MaterialTheme.shapes.extraLarge,
-        title = {
-            Text(
-                text = "Search Head-Fi.org",
-                style = MaterialTheme.typography.titleLarge
-            )
-        },
-        text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Headphones, IEMs, DACs, threads…") },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.large,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Search,
-                            contentDescription = null
-                        )
-                    },
-                    trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = "Clear"
-                                )
-                            }
-                        }
-                    },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(focusRequester)
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Text(
-                    text = "Popular sections",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 6.dp)
-                )
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    listOf(
-                        "Full-Size Headphones" to "https://www.head-fi.org/forums/headphones-full-size.4/",
-                        "IEMs & Portable" to "https://www.head-fi.org/forums/portable-headphones-earphones-and-in-ear-monitors.103/",
-                        "Headphone Amps" to "https://www.head-fi.org/forums/headphone-amps-full-size.5/",
-                        "Dedicated Source / DACs" to "https://www.head-fi.org/forums/dedicated-source-components.7/"
-                    ).forEach { (label, url) ->
-                        AssistChip(
-                            onClick = {
-                                onExecuteSearchUrl(url)
-                                onDismiss()
-                            },
-                            label = { Text(label) }
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = submitSearch) {
-                Text("Search")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
+        GlassPanel(Modifier.fillMaxWidth()) {
+            SheetLink("Advanced search", Icons.Outlined.Tune) { onWebsite("${XenForoUrls.BASE}/search/") }
         }
-    )
+        Text("Browse forums", Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleMedium)
+        GlassPanel(Modifier.fillMaxWidth()) {
+            fun forum(path: String) = onExecuteSearchUrl("${XenForoUrls.BASE}/forums/$path/")
+            SheetLink("Full-size headphones", Icons.Outlined.Headphones) { forum("headphones-full-size.4") }
+            SheetLink("IEMs & portable audio", Icons.Outlined.Earbuds) { forum("portable-headphones-earphones-and-in-ear-monitors.103") }
+            SheetLink("Headphone amplifiers", Icons.Outlined.GraphicEq) { forum("headphone-amps-full-size.5") }
+            SheetLink("Sources & DACs", Icons.Outlined.Speaker) { forum("dedicated-source-components.7") }
+        }
+    }
 }

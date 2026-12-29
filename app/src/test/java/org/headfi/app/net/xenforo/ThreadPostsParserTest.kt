@@ -7,6 +7,74 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ThreadPostsParserTest {
+    @Test
+    fun mobileHeaderUsesPublishedDateAndPostNumberInsteadOfProfileActivity() {
+        val html = """
+            <article class="message message--post" data-author="Sam" data-content="post-9002">
+              <header class="message-header">
+                <a href="/threads/amp.500/post-9002">Mar 6, 2026 at 8:20 PM</a>
+                <meta itemprop="datePublished" content="2026-03-06T20:20:00+0000">
+                <a href="/threads/amp.500/post-9002">Post #2 of 61</a>
+              </header>
+              <div class="message-cell--user"><time data-time="100">Last seen</time></div>
+              <div class="bbWrapper">Listening notes</div>
+            </article>
+        """.trimIndent()
+        val post = ThreadPostsParser.parse(html, "https://www.head-fi.org/threads/amp.500/").posts.single()
+        assertEquals("#2", post.postNumber)
+        assertEquals("Mar 6, 2026 at 8:20 PM", post.timestamp)
+        assertEquals(java.time.Instant.parse("2026-03-06T20:20:00Z").epochSecond, post.postedAtEpoch)
+        assertEquals("https://www.head-fi.org/threads/amp.500/post-9002", post.permalink)
+    }
+
+    @Test
+    fun keepsResolvedPageAndMatchesTheFirstUnreadAnchor() {
+        val root = "https://www.head-fi.org/threads/best-closed.500/"
+        val page = ThreadPostsParser.parse(
+            fixture("thread_posts.html"),
+            baseUrl = root + "page-8#post-9002",
+            requestedUrl = root + "unread"
+        )
+        assertEquals(9002, page.targetPostId)
+        assertEquals(8, page.pageNav.currentPage)
+        assertEquals(root + "page-8", page.pageUrl)
+        assertEquals(root + "page-8#post-9002", page.linkTo(page.posts.last()))
+        assertEquals(root + "reply?quote=9001", page.posts.first().quoteUrl)
+    }
+
+    @Test
+    fun firstUnreadMarkerIsOnlyUsedOnUnreadLinks() {
+        val root = "https://www.head-fi.org/threads/best-closed.500/"
+        val html = fixture("thread_posts.html").replace("message--post\" data-author=\"Bob", "message--post is-unread\" data-author=\"Bob")
+        assertEquals(9002, ThreadPostsParser.parse(html, root, root + "unread").targetPostId)
+        assertNull(ThreadPostsParser.parse(html, root).targetPostId)
+        assertEquals(9001, ThreadPostsParser.parse(html, root, root + "#post-9001").targetPostId)
+    }
+
+    @Test
+    fun distinguishesReactionHistoryAndMemberLinksFromFormTargets() {
+        val html = """
+            <article data-author="Ana" class="message message--post" id="js-post-90">
+              <div class="message-name"><a href="/members/ana.13/">Ana</a></div>
+              <div class="bbWrapper"><a href="/posts/90/react">link</a></div>
+              <div class="message-actionBar">
+                <a href="/posts/90/edit">Edit</a>
+                <a href="/posts/90/bookmark">Bookmark</a>
+                <a href="/posts/91/report">Report</a>
+                <a href="https://example.org/posts/90/react">Like</a>
+              </div>
+              <div class="reactionsBar"><a class="reactionsBar-link" href="/posts/90/reactions">You</a></div>
+            </article>
+        """.trimIndent()
+        val post = ThreadPostsParser.parse(html, "https://www.head-fi.org/threads/headphones.1/page-4").posts.single()
+        assertEquals(90, post.postId)
+        assertNull(post.reactionUrl)
+        assertTrue(post.hasReacted)
+        assertFalse(post.isFirstPost)
+        assertEquals("https://www.head-fi.org/members/ana.13/", post.profileUrl)
+        assertEquals(setOf("Edit post", "Bookmark", "View reactions"), post.siteActions.keys)
+    }
+
 
     private fun fixture(name: String): String =
         checkNotNull(javaClass.classLoader?.getResourceAsStream("fixtures/$name")) {
@@ -116,17 +184,43 @@ class ThreadPostsParserTest {
     }
 
     @Test
-    fun `falls back to a quote url when the action bar is absent`() {
+    fun `post without a reply action cannot be quoted`() {
         val post = ThreadPostsParser.parse(
             html = fixture("thread_posts.html"),
             baseUrl = "https://www.head-fi.org/threads/best-closed.500/"
         ).posts[1]
 
         assertNull(post.reactionUrl)
+        assertNull(post.quoteUrl)
+    }
+
+    @Test
+    fun `accepts slugless and alternate server reply links to the same post`() {
+        val url = "/threads/500/reply/?from=reader&quote=9001"
+        val html = fixture("thread_posts.html")
+            .replace("/threads/best-closed.500/reply?quote=9001", url)
+        assertEquals(XenForoUrls.BASE + url, ThreadPostsParser.parse(html).posts.first().quoteUrl)
+        val generic = html.replace(url, "/threads/500/reply")
         assertEquals(
-            "https://www.head-fi.org/threads/best-closed.500/reply?quote=9002",
-            post.quoteUrl
+            XenForoUrls.BASE + "/threads/500/reply?quote=9001",
+            ThreadPostsParser.parse(generic).posts.first().quoteUrl
         )
+    }
+
+    @Test
+    fun `ignores guest and unrelated or body-only reply links`() {
+        val html = fixture("thread_posts.html")
+        val guest = html.replace("data-logged-in=\"true\"", "data-logged-in=\"false\"")
+        assertNull(ThreadPostsParser.parse(guest).posts.first().quoteUrl)
+        val reply = "/threads/best-closed.500/reply?quote=9001"
+        listOf(
+            "/threads/other.501/reply?quote=9001", "/threads/500/reply?quote=9002",
+            "/threads/500/reply?quote=9001&quote=9002", "https://example.com$reply"
+        ).forEach { invalid ->
+            assertNull(invalid, ThreadPostsParser.parse(html.replace(reply, invalid)).posts.first().quoteUrl)
+        }
+        val bodyLink = html.replace("Agreed", """<a class="actionBar-action--reply" href="/threads/500/reply?quote=9002">Agreed</a>""")
+        assertNull(ThreadPostsParser.parse(bodyLink).posts.last().quoteUrl)
     }
 
     @Test
@@ -227,6 +321,7 @@ class ThreadPostsParserTest {
         assertEquals(2, ReactionSummary.countFrom("You and Bob"))
         assertEquals(3, ReactionSummary.countFrom("You, Bob and Carol"))
         assertEquals(4, ReactionSummary.countFrom("You and 3 others"))
+        assertEquals(5, ReactionSummary.countFrom("Alex, Bob and 3 others"))
         assertEquals(3, ReactionSummary.countFrom("3 people"))
         assertNull(ReactionSummary.countFrom(null))
         assertNull(ReactionSummary.countFrom("  "))

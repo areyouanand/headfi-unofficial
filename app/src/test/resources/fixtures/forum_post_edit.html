@@ -1,0 +1,14 @@
+<!doctype html>
+<html data-logged-in="true" data-template="post_edit">
+<body><main class="p-body-pageContent">
+  <h1 class="p-title-value">Edit post</h1>
+  <form method="post" action="/posts/9001/edit">
+    <input type="hidden" name="_xfToken" value="demo-token">
+    <input type="hidden" name="last_edit_date" value="1700000000">
+    <textarea name="message_html" class="js-editor">&lt;p&gt;I like the &lt;b&gt;AKG K371&lt;/b&gt; for travel. What would you pick for a long flight?&lt;/p&gt;</textarea>
+    <noscript><textarea name="message">I like the [B]AKG K371[/B] for travel. What would you pick for a long flight?</textarea></noscript>
+    <label>Reason for editing<input type="text" name="reason" maxlength="100"></label>
+    <button type="submit" class="js-previewButton">Preview</button>
+    <button type="submit" class="button--primary">Save changes</button>
+  </form>
+</main></body></html>

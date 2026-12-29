@@ -68,10 +68,7 @@ class HeadFiApplication : Application(), ImageLoaderFactory {
         // Never runs in release builds.
         if (BuildConfig.DEBUG) {
             applicationScope.launch(Dispatchers.IO) {
-                val client = HeadFiContentClient(
-                    applicationContext,
-                    SessionPreferencesRepository(applicationContext)
-                )
+                val client = HeadFiContentClient(applicationContext)
                 Log.i(LOG_TAG, client.probe())
             }
         }

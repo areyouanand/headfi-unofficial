@@ -6,6 +6,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PostBodyParserTest {
+    @Test
+    fun keepsQuoteSourcesLazyPhotosAndMediaWithoutShowingSpoilers() {
+        val blocks = parse("""
+            <blockquote data-quote="Alex" data-source="post: 91">
+                <div class="bbCodeBlock-content">Try it!</div>
+            </blockquote>
+            <img data-src="/attachments/headphones.jpg" src="data:image/png;base64,AAAA" alt="headphones">
+            <video src="https://example.org/video.mp4"></video>
+            <div class="bbCodeSpoiler">hidden text</div>
+        """.trimIndent())
+        assertEquals(PostBlock.Quote("Try it!", "Alex", "https://www.head-fi.org/posts/91/"), blocks[0])
+        assertEquals(PostBlock.Image("https://www.head-fi.org/attachments/headphones.jpg", "headphones"), blocks[1])
+        assertEquals(2, blocks.filterIsInstance<PostBlock.SiteContent>().size)
+        assertTrue(blocks.none { it.toString().contains("hidden text") })
+    }
+
 
     private fun parse(html: String): List<PostBlock> =
         PostBodyParser.parse(

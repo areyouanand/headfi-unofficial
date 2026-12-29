@@ -2,9 +2,14 @@ package org.headfi.app.data
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.headfi.app.model.HeadFiSection
 import org.headfi.app.net.ContentFetcher
 import org.headfi.app.net.HeadFiContentClient
 import org.headfi.app.net.PagePayload
+import org.headfi.app.net.PublicThreadUpdates
 import org.headfi.app.net.xenforo.AlertsPage
 import org.headfi.app.net.xenforo.AlertsParser
 import org.headfi.app.net.xenforo.ForumCategory
@@ -38,15 +43,14 @@ sealed interface ContentResult<out T> {
  */
 class ContentRepository internal constructor(
     private val client: ContentFetcher,
-    private val session: SessionPreferencesRepository?
+    private val session: SessionPreferencesRepository?,
+    private val threadUpdates: PublicThreadUpdates? = null
 ) {
 
     constructor(context: Context) : this(
-        client = HeadFiContentClient(
-            context = context.applicationContext,
-            repository = SessionPreferencesRepository(context.applicationContext)
-        ),
-        session = SessionPreferencesRepository(context.applicationContext)
+        client = HeadFiContentClient(context.applicationContext),
+        session = SessionPreferencesRepository(context.applicationContext),
+        threadUpdates = PublicThreadUpdates(context.applicationContext)
     )
 
     private val cache = object : LinkedHashMap<String, CacheEntry>(16, 0.75f, true) {
@@ -55,19 +59,67 @@ class ContentRepository internal constructor(
     }
 
     private data class CacheEntry(val value: Any, val storedAtMs: Long)
+    // A refresh or account change must also discard pending responses from the old session.
+    @Volatile private var generation = 0L
+
+    /**
+     * Member, market and message pages are account-dependent and contain live
+     * form tokens. Never memoize them, persist them or fall back to stale HTML.
+     */
+    suspend fun <T : Any> livePage(
+        url: String, parse: (html: String, finalUrl: String) -> T
+    ): ContentResult<T> {
+        if (!XenForoUrls.isSiteUrl(url)) return ContentResult.Failed("Invalid Head-Fi link")
+        val epoch = generation
+        val response = client.get(url, mapOf("Cache-Control" to "no-store"))
+        return when (response) {
+            is PagePayload.NeedsVerification -> ContentResult.NeedsVerification(url)
+            is PagePayload.Unavailable -> when (response.statusCode) {
+                401 -> ContentResult.NeedsVerification("${XenForoUrls.BASE}/login/")
+                403 -> ContentResult.Failed("Access is restricted. Check your account permissions.")
+                404 -> ContentResult.Failed("This page is no longer available.")
+                else -> ContentResult.Failed(unavailableMessage(response))
+            }
+            is PagePayload.Html -> {
+                if (!XenForoUrls.isSiteUrl(response.url)) return ContentResult.Failed("Unexpected website redirect")
+                if (response.meta.isLoginPage || XenForoUrls.pathOf(response.url).startsWith("/login")) {
+                    return ContentResult.NeedsVerification("${XenForoUrls.BASE}/login/")
+                }
+                try {
+                    val parsed = withContext(Dispatchers.Default) { parse(response.html, response.url) }
+                    if (generation == epoch) ContentResult.Ready(parsed)
+                    else ContentResult.Failed("The session changed. Refresh this page.")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    ContentResult.Failed("This page couldn’t be read. Refresh or view it on Head-Fi.")
+                }
+            }
+        }
+    }
 
     suspend fun forums(url: String): ContentResult<List<ForumCategory>> =
-        load(url) { ForumsIndexParser.parse(it, url) }
+        load(url) { ForumsIndexParser.parse(it.html, it.url) }
 
     suspend fun threadPosts(url: String): ContentResult<ThreadPostsPage> =
-        load(url) { ThreadPostsParser.parse(it, url) }
+        load(url) { ThreadPostsParser.parse(it.html, baseUrl = it.url, requestedUrl = url) }
+
+    /** A check may read the normal activity list. Opening a post always requires a separate tap. */
+    suspend fun newPostsUrl(page: ThreadPostsPage): String? {
+        val epoch = generation
+        return threadUpdates?.newPostsUrl(page) lookup@{
+            if (epoch != generation) return@lookup null
+            val latest = livePage(HeadFiSection.WHATS_NEW.url, ThreadListParser::parse)
+            (latest as? ContentResult.Ready)?.value?.newerPostFor(page)
+        }?.takeIf { generation == epoch }
+    }
 
     suspend fun alerts(url: String): ContentResult<AlertsPage> =
-        load(url) { AlertsParser.parse(it, url) }
+        load(url) { AlertsParser.parse(it.html, it.url) }
 
     /** Curated cards from Head-Fi's front page. */
     suspend fun homeFeed(): ContentResult<List<HomeFeedItem>> =
-        load(XenForoUrls.HOME) { HomeFeedParser.parse(it, XenForoUrls.HOME) }
+        load(XenForoUrls.HOME) { HomeFeedParser.parse(it.html, it.url) }
 
     /** Runs one live diagnostic request for the Session health screen. */
     suspend fun probe(): String = client.probe()
@@ -81,7 +133,7 @@ class ContentRepository internal constructor(
      * caller can hand that post to the WebView instead.
      */
     suspend fun react(reactionUrl: String, csrfToken: String, reactionId: Int): Boolean =
-        client.postForm(
+        XenForoUrls.isSiteUrl(reactionUrl) && client.postForm(
             url = reactionUrl,
             fields = mapOf(
                 "_xfToken" to csrfToken,
@@ -97,7 +149,7 @@ class ContentRepository internal constructor(
         watchUrl: String,
         csrfToken: String,
         emailSubscribe: Boolean
-    ): Boolean = client.postForm(
+    ): Boolean = XenForoUrls.isSiteUrl(watchUrl) && client.postForm(
         url = watchUrl,
         fields = mapOf(
             "_xfToken" to csrfToken,
@@ -106,7 +158,7 @@ class ContentRepository internal constructor(
     )
 
     suspend fun unwatchThread(unwatchUrl: String, csrfToken: String): Boolean =
-        client.postForm(
+        XenForoUrls.isSiteUrl(unwatchUrl) && client.postForm(
             url = unwatchUrl,
             fields = mapOf(
                 "_xfToken" to csrfToken,
@@ -117,19 +169,22 @@ class ContentRepository internal constructor(
     suspend fun threadList(url: String): ContentResult<ThreadListPage> {
         cached<ThreadListPage>(url)?.let { return ContentResult.Ready(it) }
 
+        val requestGeneration = generation
         val payload = client.get(url)
 
         if (payload is PagePayload.Html) {
-            runCatching { ThreadListParser.parse(payload.html, url) }
-                .onSuccess { page ->
-                    put(url, page)
-                    return ContentResult.Ready(page)
-                }
+            val page = withContext(Dispatchers.Default) {
+                runCatching { ThreadListParser.parse(payload.html, payload.url) }.getOrNull()
+            }
+            if (page != null) {
+                put(url, page, requestGeneration)
+                return ContentResult.Ready(page)
+            }
         }
 
         // RSS is not behind Cloudflare's challenge, so a forum can still show its
         // newest threads when the HTML page needs verification. Marked partial.
-        rssFallback(url)?.let { return it }
+        rssFallback(url, requestGeneration)?.let { return it }
 
         return when (payload) {
             is PagePayload.NeedsVerification -> ContentResult.NeedsVerification(payload.url)
@@ -143,35 +198,37 @@ class ContentRepository internal constructor(
         url = XenForoUrls.LATEST_THREADS_FEED,
         headers = RSS_ACCEPT
     ) {
-        RssThreadListParser.parse(it, XenForoUrls.LATEST_THREADS_FEED)
+        RssThreadListParser.parse(it.html, it.url)
     }
 
-    private suspend fun rssFallback(url: String): ContentResult<ThreadListPage>? {
+    private suspend fun rssFallback(url: String, requestGeneration: Long): ContentResult<ThreadListPage>? {
         val rssUrl = XenForoUrls.rssFor(url) ?: return null
         val payload = client.get(rssUrl, RSS_ACCEPT)
         if (payload !is PagePayload.Html) return null
 
-        return runCatching { RssThreadListParser.parse(payload.html, rssUrl) }
-            .getOrNull()
-            ?.let { page ->
-                put(url, page)
-                ContentResult.Ready(page)
-            }
+        val page = withContext(Dispatchers.Default) {
+            runCatching { RssThreadListParser.parse(payload.html, rssUrl) }.getOrNull()
+        } ?: return null
+        put(url, page, requestGeneration)
+        return ContentResult.Ready(page)
     }
 
     private suspend fun <T : Any> load(
         url: String,
         headers: Map<String, String> = emptyMap(),
-        parse: (String) -> T
+        parse: (PagePayload.Html) -> T
     ): ContentResult<T> {
         cached<T>(url)?.let { return ContentResult.Ready(it) }
 
+        val requestGeneration = generation
         return when (val payload = client.get(url, headers)) {
             is PagePayload.Html -> {
                 try {
-                    val value = parse(payload.html)
-                    put(url, value)
+                    val value = withContext(Dispatchers.Default) { parse(payload) }
+                    put(url, value, requestGeneration)
                     ContentResult.Ready(value)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: XenForoParseException) {
                     Log.w(TAG, "Could not parse $url", e)
                     ContentResult.Failed(
@@ -214,9 +271,30 @@ class ContentRepository internal constructor(
         return entry.value as? T
     }
 
-    private fun put(url: String, value: Any) {
+    private fun put(url: String, value: Any, requestGeneration: Long) {
         synchronized(cache) {
-            cache[url] = CacheEntry(value, System.currentTimeMillis())
+            if (generation == requestGeneration) {
+                cache[url] = CacheEntry(value, System.currentTimeMillis())
+            }
+        }
+    }
+
+    internal fun feedImage(threadId: Int?): String? {
+        if (threadId == null) return null
+        return cached<ThreadListPage>(XenForoUrls.LATEST_THREADS_FEED)
+            ?.threads?.firstOrNull { it.threadId == threadId }?.previewImageUrl
+            ?: cached<List<HomeFeedItem>>(XenForoUrls.HOME)
+                ?.firstOrNull { XenForoUrls.threadId(it.url) == threadId }?.imageUrl
+    }
+
+    /** Thread imagery already in memory, with no extra GET that could mark it read. */
+    internal fun readPage(threadId: Int?): ThreadPostsPage? {
+        if (threadId == null) return null
+        return synchronized(cache) {
+            cache.values.asSequence()
+                .filter { System.currentTimeMillis() - it.storedAtMs <= CACHE_TTL_MS }
+                .mapNotNull { it.value as? ThreadPostsPage }
+                .lastOrNull { it.pageUrl?.let(XenForoUrls::threadId) == threadId }
         }
     }
 
@@ -226,7 +304,10 @@ class ContentRepository internal constructor(
 
     /** Refresh should bypass the short-lived cache, so drop everything. */
     fun invalidateAll() {
-        synchronized(cache) { cache.clear() }
+        synchronized(cache) {
+            generation++
+            cache.clear()
+        }
     }
 
     private companion object {

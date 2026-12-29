@@ -15,8 +15,9 @@ data class RichText(val text: String, val spans: List<TextSpan> = emptyList())
 /** Renderable pieces of a forum post body. */
 sealed interface PostBlock {
     data class Paragraph(val content: RichText) : PostBlock
-    data class Quote(val text: String) : PostBlock
+    data class Quote(val text: String, val author: String? = null, val sourceUrl: String? = null) : PostBlock
     data class Image(val url: String, val alt: String? = null) : PostBlock
+    data class SiteContent(val label: String) : PostBlock
 }
 
 /** One post in a thread. */
@@ -40,7 +41,14 @@ data class ForumPost(
     /** Exact posting time in epoch seconds (`data-time`), for a real date/time. */
     val postedAtEpoch: Long? = null,
     /** Per-post reply link, normally `/threads/<slug>.<id>/reply?quote=<postId>`. */
-    val quoteUrl: String? = null
+    val quoteUrl: String? = null,
+    val profileUrl: String? = null,
+    val isUnread: Boolean = false,
+    /** Only actions offered by the signed-in user's page are included. */
+    val siteActions: Map<String, String> = emptyMap(),
+    /** IDs come from the site's own picker and this post's reaction controls. */
+    val reactionChoices: List<ReactionChoice> = emptyList(),
+    val viewerReactionId: Int? = null
 )
 
 /**
@@ -56,22 +64,11 @@ internal object ReactionSummary {
         val value = text?.trim().orEmpty()
         if (value.isEmpty()) return null
 
-        Regex("""(\d+)\s+(?:other|others|person|people)""", RegexOption.IGNORE_CASE)
+        val collapsed = Regex("""(\d+)\s+(?:others?|person|people)\b""", RegexOption.IGNORE_CASE)
             .find(value)
-            ?.groupValues
-            ?.get(1)
-            ?.toIntOrNull()
-            ?.let { collapsed ->
-                val includesYou = value.contains("You", ignoreCase = false)
-                return collapsed + if (includesYou) 1 else 0
-            }
-
-        val names = value
-            .split(",", " and ")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-
-        return names.size.coerceAtLeast(1)
+        val named = value.take(collapsed?.range?.first ?: value.length)
+            .split(",", " and ").count { it.isNotBlank() }
+        return (named + (collapsed?.groupValues?.get(1)?.toIntOrNull() ?: 0)).coerceAtLeast(1)
     }
 }
 
@@ -84,5 +81,17 @@ data class ThreadPostsPage(
     /** True when the viewer already watches this thread. */
     val isWatching: Boolean = false,
     val watchUrl: String? = null,
-    val unwatchUrl: String? = null
-)
+    val unwatchUrl: String? = null,
+    val pageUrl: String? = null,
+    val targetPostId: Int? = null,
+    val loggedIn: Boolean = false,
+    val pollTitle: String? = null,
+    /** GET that contains the current editor. Never cache its fields with the thread. */
+    val replyUrl: String? = null,
+    val replyLocked: Boolean = false,
+    val poll: ThreadPoll? = null
+) {
+    fun linkTo(post: ForumPost): String? = post.postId?.let { id ->
+        pageUrl?.let { "$it#post-$id" } ?: XenForoUrls.postUrl(id)
+    } ?: post.permalink
+}

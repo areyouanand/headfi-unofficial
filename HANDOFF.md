@@ -1,5 +1,7 @@
 # Project Handoff: Head-Fi for Android (`org.headfi.app`)
 
+> **Historical notes through 1.7.1.** See the [user guide](README.md) for the current features, privacy details and release process.
+
 ## 1. Executive Summary
 - **Head-Fi for Android** is a native Kotlin + Jetpack Compose Android client for browsing [Head-Fi.org](https://www.head-fi.org/). Forums, thread lists, thread pages, What's New, watched threads, search results and alerts are parsed from Head-Fi's XenForo 2.3 HTML and rendered as native Compose screens; the WebView remains as the sign-in/challenge/form fallback. Around that sit a **Material 3 Expressive / Material You** adaptive shell, guaranteed login persistence across app restarts and device reboots, custom dark/AMOLED web styling, ad/tracker blocking, background unread notifications, reading and layout controls (text size, Mobile/Desktop site layout, Data Saver), multi-photo uploads with camera capture, and a **monochrome Head-Fi vector adaptive launcher icon**.
 - **No data collection, no analytics.** There is no telemetry, crash reporting, advertising, or Firebase SDK in the dependency graph, and no backend of the app's own. The README's Privacy section states this, and it is accurate: the only network destinations are Head-Fi's own pages, RSS feeds and image CDN.

@@ -1,0 +1,30 @@
+<!doctype html>
+<html data-logged-in="true" data-template="forum_post_thread" data-csrf="demo-token">
+<body><main class="p-body-pageContent">
+  <h1 class="p-title-value">Post thread</h1>
+  <form method="post" action="/forums/portable.4/post-thread" class="block js-postThread">
+    <label>Prefix<select name="prefix_id">
+      <option value="0">No prefix</option><option value="4">Review</option><option value="6">Help</option>
+    </select></label>
+    <textarea name="title" placeholder="Thread title" maxlength="150" rows="1"></textarea>
+    <label><input type="radio" name="discussion_type" value="discussion" checked>Discussion</label>
+    <label><input type="radio" name="discussion_type" value="poll">Poll</label>
+    <textarea name="message_html" class="js-editor"></textarea>
+    <noscript><textarea name="message"></textarea></noscript>
+    <input type="hidden" name="attachment_hash" value="demo-upload">
+    <div data-upload-url="/attachments/upload?type=post&amp;context[node_id]=4&amp;hash=demo-upload">
+      <input type="file" name="upload" accept="image/*" multiple>
+    </div>
+    <label>Tags<input type="text" name="tags" placeholder="Separate tags with commas"></label>
+    <div class="pollCreator" data-max-responses="6">
+      <label>Poll question<input type="text" name="poll[question]" maxlength="100"></label>
+      <input name="poll[responses][]" maxlength="100">
+      <input name="poll[responses][]" maxlength="100">
+      <label><input type="checkbox" name="poll[change_vote]" value="1" checked>Allow changing votes</label>
+      <label><input type="checkbox" name="poll[public_votes]" value="1">Display votes publicly</label>
+    </div>
+    <label><input type="checkbox" name="watch_thread" value="1">Watch this thread</label>
+    <button class="js-previewButton" type="submit">Preview</button>
+    <button class="button--primary" type="submit">Post thread</button>
+  </form>
+</main></body></html>

@@ -1,12 +1,11 @@
 package org.headfi.app.ui.components
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import android.os.Message
-import android.os.SystemClock
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
@@ -17,25 +16,38 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import org.headfi.app.net.HeadFiUserAgent
 import org.headfi.app.util.DownloadAndShareHelper
 import org.headfi.app.webview.AdBlockEngine
 import org.headfi.app.webview.HeadFiJsBridge
 import org.headfi.app.webview.HeadFiScripts
+import org.headfi.app.webview.SessionReturn
+import org.headfi.app.webview.SiteLinks
 
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun HeadFiWebView(
     initialUrl: String,
@@ -54,459 +66,474 @@ fun HeadFiWebView(
     onLoadingStateChanged: (Boolean) -> Unit,
     onNavigationStateChanged: (canGoBack: Boolean, canGoForward: Boolean) -> Unit,
     onNetworkError: (String?) -> Unit,
-    onSessionUpdate: (isLoggedIn: Boolean, username: String, avatarUrl: String, alerts: Int, convs: Int) -> Unit,
+    onSessionUpdate: (isLoggedIn: Boolean, username: String, avatarUrl: String, alerts: Int, convs: Int, profile: String) -> Unit,
     onFileChooserRequested: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams?) -> Boolean,
     onImageLongPressed: (String) -> Unit,
     onWebViewScrolled: (scrollY: Int, oldScrollY: Int) -> Unit,
     onFindMatchCount: (activeMatchOrdinal: Int, numberOfMatches: Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    originalStyle: Boolean = false
 ) {
-    // Held in Compose state rather than a plain local `var`: a plain var is reset
-    // to null on every recomposition, which silently broke the settings-driven
-    // CSS re-injection (the AndroidView factory only runs once).
-    var webViewInstance by remember { mutableStateOf<WebView?>(null) }
+    val callbacks by rememberUpdatedState(
+        SiteEvents(
+            onWebViewReady, onUrlChanged, onTitleChanged, onProgressChanged, onLoadingStateChanged,
+            onNavigationStateChanged, onNetworkError, onSessionUpdate, onFileChooserRequested,
+            onImageLongPressed, onWebViewScrolled, onFindMatchCount
+        )
+    )
+    val options = SiteOptions(
+        enableDarkCss, amoledBlack, adBlockerEnabled && !originalStyle,
+        if (originalStyle) 100 else (textScale * 100).toInt().coerceIn(50, 300),
+        loadImages || originalStyle, desktopMode, originalStyle
+    )
+    val site = remember { SiteWindow(initialUrl, options) { callbacks } }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, site) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> site.pause()
+                Lifecycle.Event.ON_RESUME -> site.resume()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
 
-    // While Cloudflare's challenge page is on screen, the ad blocker must not
-    // touch any request: the widget's own error text blames privacy tools, and
-    // one wrongly-blocked subresource can leave a fresh install stranded.
-    val onChallengePage = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
-
-    // Scroll offset to restore after a layout switch reloads the page.
-    var pendingScrollRestore by remember { mutableStateOf<Int?>(null) }
-
-    val context = LocalContext.current
-    // Captured once per process and shared with the native content client, so
-    // OkHttp replays `cf_clearance` with the exact UA the WebView solved the
-    // challenge with (Cloudflare binds the cookie to that fingerprint).
-    val mobileUserAgent = remember { HeadFiUserAgent.mobile(context) }
-
-    // Re-apply CSS / JS enhancements whenever appearance settings toggle
-    LaunchedEffect(enableDarkCss, amoledBlack, adBlockerEnabled) {
-        webViewInstance?.evaluateJavascript(
-            HeadFiScripts.buildPageEnhancementScript(
-                enableDarkCss = enableDarkCss,
-                amoledBlack = amoledBlack,
-                adBlockerEnabled = adBlockerEnabled
-            ),
-            null
+    Column(modifier.fillMaxSize()) {
+        site.returnTo?.let { url ->
+            Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("After signing in or verifying", Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { site.returnToPage(url) }) { Text("Return to page") }
+                    IconButton(onClick = { site.clearReturn() }) {
+                        Icon(Icons.Outlined.Close, "Dismiss")
+                    }
+                }
+            }
+        }
+        AndroidView(
+            factory = site::create,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            onRelease = site::release,
+            update = {
+                it.setColorSchemeColors(refreshAccentColor)
+                it.setProgressBackgroundColorSchemeColor(refreshBackgroundColor)
+                site.applyOptions(options)
+            }
         )
     }
 
-    // Text zoom and image loading can be applied without reloading the page.
-    LaunchedEffect(textScale, loadImages) {
-        webViewInstance?.settings?.apply {
-            textZoom = textScale.toZoomPercent()
-            loadsImagesAutomatically = loadImages
-        }
-    }
-
-    // Switching the site layout changes the User-Agent, which the server only
-    // sees on the next request, so the page must be reloaded. The first pass is
-    // skipped because the factory already applies the right UA for the initial
-    // load.
-    var appliedDesktopMode by remember { mutableStateOf(desktopMode) }
-    LaunchedEffect(desktopMode) {
-        if (desktopMode != appliedDesktopMode) {
-            appliedDesktopMode = desktopMode
-            webViewInstance?.let { view ->
-                view.evaluateJavascript("window.scrollY") { raw ->
-                    pendingScrollRestore = raw?.toDoubleOrNull()?.toInt()?.takeIf { it > 0 }
-                    view.settings.userAgentString =
-                        if (desktopMode) HeadFiUserAgent.DESKTOP else mobileUserAgent
-                    view.reload()
-                }
-            }
-        }
-    }
-
-    // Mirrors the WebView's loading state so the refresh gesture can be ignored
-    // while a page is already in flight.
-    var pageIsLoading by remember { mutableStateOf(true) }
-    val reportLoadingState: (Boolean) -> Unit = { loading ->
-        pageIsLoading = loading
-        onLoadingStateChanged(loading)
-    }
-
-    AndroidView(
-        modifier = modifier.fillMaxSize(),
-        factory = { ctx ->
-            // SwipeRefreshLayout is a ViewGroup that intercepts the drag before
-            // the WebView ever sees it, then asks the child whether it can scroll
-            // up. That is what makes pull-to-refresh reliable inside a WebView;
-            // Compose's PullToRefreshBox relies on nested scroll, which a raw
-            // AndroidView child does not feed back into the Compose chain.
-            val swipeRefreshLayout = SwipeRefreshLayout(ctx).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                setColorSchemeColors(refreshAccentColor)
-                setProgressBackgroundColorSchemeColor(refreshBackgroundColor)
-            }
-
-            val challengeWatcher = TurnstileChallengeWatcher(Handler(Looper.getMainLooper()))
-
-            val webView = WebView(ctx).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-
-                val cookieManager = CookieManager.getInstance()
-                cookieManager.setAcceptCookie(true)
-                cookieManager.setAcceptThirdPartyCookies(this, true)
-
-                settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    databaseEnabled = true
-                    loadsImagesAutomatically = loadImages
-                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                    cacheMode = WebSettings.LOAD_DEFAULT
-                    useWideViewPort = true
-                    loadWithOverviewMode = true
-                    builtInZoomControls = true
-                    displayZoomControls = false
-                    setSupportZoom(true)
-                    setSupportMultipleWindows(true)
-                    javaScriptCanOpenWindowsAutomatically = true
-                    allowFileAccess = true
-                    allowContentAccess = true
-                    mediaPlaybackRequiresUserGesture = false
-                    textZoom = textScale.toZoomPercent()
-                    userAgentString = if (desktopMode) {
-                        HeadFiUserAgent.DESKTOP
-                    } else {
-                        mobileUserAgent
-                    }
-                }
-
-                addJavascriptInterface(
-                    HeadFiJsBridge(
-                        onSessionUpdate = onSessionUpdate,
-                        onScrollChanged = onWebViewScrolled
-                    ),
-                    "HeadFiBridge"
-                )
-
-                // Feed raw scroll positions to the smart auto-hide toolbar logic.
-                // View.OnScrollChangeListener's SAM signature is
-                // (v, scrollX, scrollY, oldScrollX, oldScrollY) — the vertical
-                // positions are the 3rd and 5th arguments. Mixing those up makes
-                // the direction detector see "scrollX" (always 0 for a vertically
-                // scrolling page) and the bars never hide.
-                setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
-                    onWebViewScrolled(scrollY, oldScrollY)
-                }
-
-                // Pull-to-refresh. Ignored while a load is already running so a
-                // stray drag can't queue up reloads.
-                swipeRefreshLayout.setOnRefreshListener {
-                    if (pageIsLoading) {
-                        swipeRefreshLayout.isRefreshing = false
-                    } else {
-                        reload()
-                    }
-                }
-
-                setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-                    DownloadAndShareHelper.downloadFileOrImage(
-                        context = ctx,
-                        url = url,
-                        userAgent = userAgent,
-                        contentDisposition = contentDisposition,
-                        mimeType = mimeType
-                    )
-                }
-
-                setOnLongClickListener {
-                    val result = hitTestResult
-                    when (result.type) {
-                        WebView.HitTestResult.IMAGE_TYPE,
-                        WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
-                            val imageUrl = result.extra
-                            if (!imageUrl.isNullOrBlank()) {
-                                onImageLongPressed(imageUrl)
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        else -> false
-                    }
-                }
-
-                @Suppress("DEPRECATION")
-                setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
-                    onFindMatchCount(activeMatchOrdinal, numberOfMatches)
-                }
-
-                webViewClient = object : WebViewClient() {
-                    override fun shouldInterceptRequest(
-                        view: WebView,
-                        request: WebResourceRequest
-                    ): WebResourceResponse? {
-                        // Data Saver: drop image requests only when the user asked
-                        // for it. Note this must key off `loadImages`, NOT
-                        // `adBlockerEnabled` — the ad blocker is on by default, and
-                        // keying off it here blocked every image on every page.
-                        if (!loadImages && isImageRequest(request)) {
-                            return AdBlockEngine.emptyResponse()
-                        }
-                        if (!onChallengePage.get() &&
-                            AdBlockEngine.shouldBlockRequest(request, adBlockerEnabled)
+    site.child?.let { child ->
+        key(child) {
+            Dialog(
+                onDismissRequest = { if (child.canGoBack()) child.goBack() else site.closeChild() },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Surface(Modifier.fillMaxSize()) {
+                    Column(Modifier.safeDrawingPadding()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            return AdBlockEngine.emptyResponse()
-                        }
-                        return super.shouldInterceptRequest(view, request)
-                    }
-
-                    override fun shouldOverrideUrlLoading(
-                        view: WebView,
-                        request: WebResourceRequest
-                    ): Boolean {
-                        val uri = request.url ?: return false
-                        val scheme = uri.scheme?.lowercase() ?: return false
-                        val host = uri.host?.lowercase() ?: ""
-
-                        if (scheme != "http" && scheme != "https") {
-                            DownloadAndShareHelper.openInCustomTab(ctx, uri.toString())
-                            return true
-                        }
-
-                        // Keep Head-Fi and Cloudflare challenges inside our persistent WebView
-                        val isHeadFiInternal = host == "head-fi.org" ||
-                            host.endsWith(".head-fi.org") ||
-                            host.endsWith("cloudflare.com")
-
-                        return if (isHeadFiInternal) {
-                            false
-                        } else {
-                            DownloadAndShareHelper.openInCustomTab(ctx, uri.toString())
-                            true
-                        }
-                    }
-
-                    override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                        super.onPageStarted(view, url, favicon)
-                        onChallengePage.set(url?.contains(CHALLENGE_PATH) == true)
-                        reportLoadingState(true)
-                        onNetworkError(null)
-                        if (!url.isNullOrBlank()) {
-                            onUrlChanged(url)
-                        }
-                        onNavigationStateChanged(view.canGoBack(), view.canGoForward())
-                    }
-
-                    override fun onPageCommitVisible(view: WebView, url: String?) {
-                        super.onPageCommitVisible(view, url)
-                        view.evaluateJavascript(
-                            HeadFiScripts.buildPageEnhancementScript(
-                                enableDarkCss = enableDarkCss,
-                                amoledBlack = amoledBlack,
-                                adBlockerEnabled = adBlockerEnabled
-                            ),
-                            null
-                        )
-                    }
-
-                    override fun onPageFinished(view: WebView, url: String?) {
-                        super.onPageFinished(view, url)
-                        reportLoadingState(false)
-                        swipeRefreshLayout.isRefreshing = false
-                        if (!url.isNullOrBlank()) {
-                            onUrlChanged(url)
-                        }
-                        onNavigationStateChanged(view.canGoBack(), view.canGoForward())
-
-                        view.evaluateJavascript(
-                            HeadFiScripts.buildPageEnhancementScript(
-                                enableDarkCss = enableDarkCss,
-                                amoledBlack = amoledBlack,
-                                adBlockerEnabled = adBlockerEnabled
-                            ),
-                            null
-                        )
-
-                        pendingScrollRestore?.let { y ->
-                            pendingScrollRestore = null
-                            view.evaluateJavascript("window.scrollTo(0, $y);", null)
-                        }
-
-                        if (url?.contains(CHALLENGE_PATH) == true) {
-                            challengeWatcher.watch(view)
-                        } else {
-                            challengeWatcher.stop()
-                        }
-
-                        // Always flush cookies to disk after every page load
-                        CookieManager.getInstance().flush()
-                    }
-
-                    override fun doUpdateVisitedHistory(
-                        view: WebView,
-                        url: String?,
-                        isReload: Boolean
-                    ) {
-                        super.doUpdateVisitedHistory(view, url, isReload)
-                        if (!url.isNullOrBlank()) {
-                            onUrlChanged(url)
-                        }
-                        onNavigationStateChanged(view.canGoBack(), view.canGoForward())
-                    }
-
-                    override fun onReceivedError(
-                        view: WebView,
-                        request: WebResourceRequest,
-                        error: WebResourceError
-                    ) {
-                        super.onReceivedError(view, request, error)
-                        if (request.isForMainFrame) {
-                            reportLoadingState(false)
-                            swipeRefreshLayout.isRefreshing = false
-                            onNetworkError(
-                                error.description?.toString()
-                                    ?: "Unable to connect to Head-Fi.org"
-                            )
-                        }
-                    }
-                }
-
-                webChromeClient = object : WebChromeClient() {
-                    override fun onProgressChanged(view: WebView, newProgress: Int) {
-                        super.onProgressChanged(view, newProgress)
-                        onProgressChanged(newProgress)
-                        if (newProgress >= 100) {
-                            reportLoadingState(false)
-                            swipeRefreshLayout.isRefreshing = false
-                        }
-                    }
-
-                    override fun onReceivedTitle(view: WebView, title: String?) {
-                        super.onReceivedTitle(view, title)
-                        if (!title.isNullOrBlank()) {
-                            onTitleChanged(title)
-                        }
-                    }
-
-                    override fun onShowFileChooser(
-                        webView: WebView,
-                        filePathCallback: ValueCallback<Array<Uri>>,
-                        fileChooserParams: FileChooserParams?
-                    ): Boolean {
-                        return onFileChooserRequested(filePathCallback, fileChooserParams)
-                    }
-
-                    override fun onCreateWindow(
-                        view: WebView,
-                        isDialog: Boolean,
-                        isUserGesture: Boolean,
-                        resultMsg: Message?
-                    ): Boolean {
-                        val hitTest = view.hitTestResult
-                        val data = hitTest.extra
-                        if (!data.isNullOrBlank()) {
-                            val host = runCatching {
-                                Uri.parse(data).host.orEmpty()
-                            }.getOrDefault("")
-                            if (host.contains("head-fi.org")) {
-                                view.loadUrl(data)
-                            } else {
-                                DownloadAndShareHelper.openInCustomTab(ctx, data)
+                            IconButton(onClick = { child.goBack() }, enabled = site.childBack) {
+                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back in new window")
+                            }
+                            Text(site.childOrigin, Modifier.weight(1f),
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            IconButton(onClick = site::closeChild) {
+                                Icon(Icons.Outlined.Close, "Close new window")
                             }
                         }
-                        return false
+                        AndroidView(factory = { child }, modifier = Modifier.fillMaxSize(),
+                            onRelease = site::destroyChild)
                     }
                 }
-
-                loadUrl(initialUrl)
-                onWebViewReady(this)
             }
-
-            swipeRefreshLayout.addView(
-                webView,
-                ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            )
-            webViewInstance = webView
-            swipeRefreshLayout
         }
-    )
+    }
+    site.video?.let { content ->
+        Dialog(
+            onDismissRequest = site::hideVideo,
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        ) {
+            val surface = LocalView.current
+            DisposableEffect(surface) {
+                val window = (surface.parent as? DialogWindowProvider)?.window
+                val bars = window?.let { WindowCompat.getInsetsController(it, surface) }
+                bars?.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                bars?.hide(WindowInsetsCompat.Type.systemBars())
+                onDispose { bars?.show(WindowInsetsCompat.Type.systemBars()) }
+            }
+            AndroidView(
+                factory = { content },
+                modifier = Modifier.fillMaxSize().background(Color.Black)
+            )
+        }
+    }
+    if (site.resubmit != null) {
+        AlertDialog(
+            onDismissRequest = { site.resolveForm(false) },
+            title = { Text("Send form again?") },
+            text = { Text("Reloading could post a duplicate reply or repeat your last action.") },
+            confirmButton = { TextButton(onClick = { site.resolveForm(true) }) { Text("Send again") } },
+            dismissButton = { TextButton(onClick = { site.resolveForm(false) }) { Text("Cancel") } }
+        )
+    }
+}
 
-    DisposableEffect(Unit) {
-        onDispose {
+private data class PendingForm(val owner: WebView, val cancel: Message, val send: Message)
+
+private data class SiteOptions(
+    val dark: Boolean, val black: Boolean, val blockAds: Boolean,
+    val zoom: Int, val images: Boolean, val desktop: Boolean, val original: Boolean
+) {
+    fun script() = HeadFiScripts.page(dark, black, blockAds, original)
+}
+
+private class SiteEvents(
+    val ready: (WebView) -> Unit,
+    val url: (String) -> Unit,
+    val title: (String) -> Unit,
+    val progress: (Int) -> Unit,
+    val loading: (Boolean) -> Unit,
+    val navigation: (Boolean, Boolean) -> Unit,
+    val error: (String?) -> Unit,
+    val status: (Boolean, String, String, Int, Int, String) -> Unit,
+    val choose: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams?) -> Boolean,
+    val image: (String) -> Unit,
+    val scroll: (Int, Int) -> Unit,
+    val find: (Int, Int) -> Unit
+)
+
+/** Owns the browser for the lifetime of a single Compose site destination. */
+private class SiteWindow(
+    private val initial: String,
+    @Volatile private var options: SiteOptions,
+    private val events: () -> SiteEvents
+) {
+    var child by mutableStateOf<WebView?>(null)
+        private set
+    var childOrigin by mutableStateOf("")
+        private set
+    var childBack by mutableStateOf(false)
+        private set
+    var video by mutableStateOf<View?>(null)
+        private set
+    var returnTo by mutableStateOf<String?>(null)
+        private set
+    var resubmit by mutableStateOf<PendingForm?>(null)
+        private set
+
+    private val recovery = SessionReturn(initial)
+    private var main: WebView? = null
+    private var refresh: SwipeRefreshLayout? = null
+    private var loading = true
+    private var script = options.script()
+    private var videoCallback: WebChromeClient.CustomViewCallback? = null
+    private var lastAddress: String? = null
+    private val bridges = mutableMapOf<WebView, HeadFiJsBridge>()
+
+    fun create(context: Context): SwipeRefreshLayout {
+        val layout = SwipeRefreshLayout(context)
+        refresh = layout
+        val view = newView(context, popup = false)
+        main = view
+        layout.addView(view, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        layout.setOnRefreshListener {
+            if (loading) layout.isRefreshing = false else view.reload()
+        }
+        layout.setOnChildScrollUpCallback { _, _ -> view.canScrollVertically(-1) }
+        view.setOnScrollChangeListener { _, _, y, _, old -> events().scroll(y, old) }
+        view.setFindListener { index, total, _ -> events().find(index, total) }
+        view.loadUrl(SiteLinks.internalUrl(initial) ?: SiteLinks.HOME)
+        events().ready(view)
+        return layout
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun newView(context: Context, popup: Boolean): WebView {
+        val view = WebView(context)
+        CookieManager.getInstance().apply {
+            setAcceptCookie(true)
+            setAcceptThirdPartyCookies(view, true)
+        }
+        view.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            builtInZoomControls = true
+            displayZoomControls = false
+            setSupportZoom(true)
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            setSupportMultipleWindows(!popup)
+            javaScriptCanOpenWindowsAutomatically = false
+            mediaPlaybackRequiresUserGesture = true
+            textZoom = options.zoom
+            loadsImagesAutomatically = options.images
+            userAgentString = desktopAgent(context)
+        }
+        bridges[view] = HeadFiJsBridge { signedIn, name, avatar, alerts, messages, profile ->
+            events().status(signedIn, name, avatar, alerts, messages, profile)
+        }.also { it.attach(view) }
+        view.setDownloadListener { url, agent, disposition, type, _ ->
+            DownloadAndShareHelper.downloadFileOrImage(context, url, agent, disposition, type)
+        }
+        view.setOnLongClickListener {
+            val result = view.hitTestResult
+            val url = result.extra
+            if (url != null && (result.type == WebView.HitTestResult.IMAGE_TYPE ||
+                    result.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) &&
+                url.startsWith("https://") && !popup
+            ) {
+                events().image(url)
+                true
+            } else false
+        }
+        view.webViewClient = Pages(popup)
+        view.webChromeClient = Chrome(popup)
+        return view
+    }
+
+    private fun desktopAgent(context: Context) = if (options.desktop) {
+        HeadFiUserAgent.DESKTOP
+    } else HeadFiUserAgent.mobile(context)
+
+    fun applyOptions(next: SiteOptions) {
+        if (options == next) return
+        val changeLayout = options.desktop != next.desktop
+        options = next
+        script = next.script()
+        for ((view, bridge) in bridges) {
+            view.settings.textZoom = next.zoom
+            view.settings.loadsImagesAutomatically = next.images || SiteLinks.isVerification(view.url)
+            if (changeLayout) {
+                val client = view.webViewClient as? Pages
+                client?.savedOffset = view.scrollY
+                view.settings.userAgentString = desktopAgent(view.context)
+                view.reload()
+            } else {
+                bridge.apply(view, script)
+            }
+        }
+    }
+
+    fun returnToPage(url: String) {
+        clearReturn()
+        main?.loadUrl(url)
+    }
+
+    fun clearReturn() {
+        recovery.dismiss()
+        returnTo = null
+    }
+
+    private fun address(view: WebView, url: String?, popup: Boolean) {
+        if (popup) {
+            childOrigin = url?.let { Uri.parse(it).host } ?: "New window"
+            childBack = view.canGoBack()
+            return
+        }
+        if (url != null && url != lastAddress && SiteLinks.internalUrl(url) != null) {
+            lastAddress = url
+            recovery.visit(url)
+            returnTo = recovery.destination
+            events().url(url)
+        }
+        events().navigation(view.canGoBack(), view.canGoForward())
+    }
+
+    private fun setLoading(value: Boolean) {
+        if (!value) refresh?.isRefreshing = false
+        loading = value
+        events().loading(value)
+    }
+
+    private inner class Pages(private val popup: Boolean) : WebViewClient() {
+        var savedOffset: Int? = null
+        @Volatile private var challenge = false
+
+        override fun shouldInterceptRequest(
+            view: WebView, request: WebResourceRequest
+        ): WebResourceResponse? {
+            // Invoked off the UI thread. Never consult Compose state or block a
+            // top-level navigation, even for an unfamiliar link.
+            return if (!request.isForMainFrame && !challenge &&
+                AdBlockEngine.shouldBlockRequest(request, options.blockAds)
+            ) AdBlockEngine.emptyResponse() else null
+        }
+
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            if (!request.isForMainFrame) return false
+            val url = request.url.toString()
+            val target = SiteLinks.internalUrl(url)
+            if (target != null) {
+                // Do not refetch ordinary requests. Let WebView retain method,
+                // fragment, history, form data, and the site's own redirects.
+                if (target == url) return false
+                view.loadUrl(target)
+                return true
+            }
+            if (url == "about:blank") return false
+            if (request.url.scheme in setOf("http", "https") || request.hasGesture()) {
+                DownloadAndShareHelper.openInCustomTab(view.context, url)
+            }
+            if (popup && !view.canGoBack()) closeChild()
+            return true
+        }
+
+        override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+            challenge = SiteLinks.isVerification(url)
+            view.settings.loadsImagesAutomatically = options.images || challenge
+            if (!popup) {
+                setLoading(true)
+                events().error(null)
+            }
+            address(view, url, popup)
+        }
+
+        override fun onPageCommitVisible(view: WebView, url: String?) {
+            bridges[view]?.apply(view, script)
+        }
+
+        override fun onPageFinished(view: WebView, url: String?) {
+            if (url != null && view.url != url) return
+            if (!popup) setLoading(false)
+            address(view, url, popup)
+            bridges[view]?.apply(view, script)
+            savedOffset?.let { y ->
+                savedOffset = null
+                view.post { if (view in bridges && view.url == url) view.scrollTo(0, y) }
+            }
             CookieManager.getInstance().flush()
         }
-    }
-}
 
-private fun Float.toZoomPercent(): Int = (this * 100).toInt().coerceIn(50, 300)
-
-private const val CHALLENGE_PATH = "/bot/challenge"
-
-/**
- * Cloudflare Turnstile sometimes clears `cf_clearance` but leaves the challenge
- * page on screen, waiting for a second navigation. While the challenge page is
- * showing, this watches for that cookie and reloads the home page once it
- * appears. Bounded in time and in the number of reloads so it cannot loop.
- */
-private class TurnstileChallengeWatcher(private val handler: Handler) {
-
-    private var webView: WebView? = null
-    private var deadlineMs = 0L
-    private var redirects = 0
-    private val tick = Runnable { check() }
-
-    fun watch(view: WebView) {
-        if (redirects >= MAX_REDIRECTS) return
-        webView = view
-        deadlineMs = SystemClock.uptimeMillis() + WATCH_WINDOW_MS
-        handler.removeCallbacks(tick)
-        handler.postDelayed(tick, CHECK_INTERVAL_MS)
-    }
-
-    fun stop() {
-        handler.removeCallbacks(tick)
-        webView = null
-    }
-
-    private fun check() {
-        val view = webView ?: return
-        if (SystemClock.uptimeMillis() > deadlineMs) {
-            stop()
-            return
+        override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+            address(view, url, popup)
         }
-        val cookies = CookieManager.getInstance().getCookie(HOME_URL).orEmpty()
-        if (cookies.contains("cf_clearance=")) {
-            redirects++
-            stop()
-            view.loadUrl(HOME_URL)
-            return
+
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (request.isForMainFrame && !popup) {
+                setLoading(false)
+                events().error(error.description?.toString() ?: "Unable to reach Head-Fi")
+            }
         }
-        handler.postDelayed(tick, CHECK_INTERVAL_MS)
+
+        override fun onFormResubmission(view: WebView, dontResend: Message, resend: Message) {
+            resolveForm(false)
+            resubmit = PendingForm(view, dontResend, resend)
+        }
     }
 
-    private companion object {
-        const val HOME_URL = "https://www.head-fi.org/"
-        const val CHECK_INTERVAL_MS = 2_000L
-        const val WATCH_WINDOW_MS = 180_000L
-        const val MAX_REDIRECTS = 2
+    private inner class Chrome(private val popup: Boolean) : WebChromeClient() {
+        override fun onProgressChanged(view: WebView, newProgress: Int) {
+            if (!popup) {
+                events().progress(newProgress)
+                if (newProgress >= 100) setLoading(false)
+            }
+        }
+
+        override fun onReceivedTitle(view: WebView, title: String?) {
+            if (!popup && !title.isNullOrBlank()) events().title(title)
+        }
+
+        override fun onShowFileChooser(
+            webView: WebView, filePathCallback: ValueCallback<Array<Uri>>, fileChooserParams: FileChooserParams?
+        ): Boolean {
+            if (!SiteLinks.isSite(webView.url)) return false
+            return events().choose(filePathCallback, fileChooserParams)
+        }
+
+        override fun onCreateWindow(
+            view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message
+        ): Boolean {
+            if (popup || !isUserGesture || child != null) return false
+            val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+            // The transport carries the real target, including forms opened to
+            // _blank. Hit-test results often refer to the link's thumbnail.
+            val window = newView(view.context, popup = true)
+            childOrigin = "New window"
+            childBack = false
+            child = window
+            transport.webView = window
+            resultMsg.sendToTarget()
+            return true
+        }
+
+        override fun onCloseWindow(window: WebView) {
+            if (window == child) closeChild()
+        }
+
+        override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+            if (video != null) {
+                callback.onCustomViewHidden()
+                return
+            }
+            videoCallback = callback
+            video = view
+        }
+
+        override fun onHideCustomView() {
+            videoCallback = null
+            video = null
+        }
+    }
+
+    fun resolveForm(send: Boolean) {
+        val pending = resubmit ?: return
+        resubmit = null
+        (if (send) pending.send else pending.cancel).sendToTarget()
+        if (!send && pending.owner == main) setLoading(false)
+    }
+
+    fun hideVideo() {
+        val callback = videoCallback
+        videoCallback = null
+        video = null
+        callback?.onCustomViewHidden()
+    }
+
+    fun closeChild() {
+        val window = child ?: return
+        child = null
+        // A blocked popup may close before Compose attached its AndroidView.
+        if (window.parent == null) main?.post {
+            if (window.parent == null && window != child) destroyChild(window)
+        }
+    }
+
+    fun destroyChild(view: WebView) {
+        val bridge = bridges.remove(view) ?: return
+        if (resubmit?.owner == view) resolveForm(false)
+        bridge.close()
+        view.stopLoading()
+        view.webChromeClient = null
+        view.webViewClient = WebViewClient()
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.destroy()
+    }
+
+    fun pause() = bridges.keys.forEach { it.onPause() }
+
+    fun resume() = bridges.keys.forEach { it.onResume() }
+
+    fun release(layout: SwipeRefreshLayout) {
+        hideVideo()
+        child = null
+        layout.setOnRefreshListener(null)
+        layout.removeAllViews()
+        bridges.keys.toList().forEach(::destroyChild)
+        main = null
+        refresh = null
+        CookieManager.getInstance().flush()
     }
 }
-
-/**
- * True when the request looks like an image. Used by Data Saver to drop images
- * without breaking stylesheets, scripts or fonts.
- */
-private fun isImageRequest(request: WebResourceRequest): Boolean {
-    val path = request.url?.path?.lowercase() ?: return false
-    if (IMAGE_EXTENSIONS.any { path.endsWith(it) }) return true
-    val accept = request.requestHeaders?.get("Accept")?.lowercase() ?: return false
-    return accept.startsWith("image/")
-}
-
-private val IMAGE_EXTENSIONS = listOf(
-    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".ico", ".avif"
-)
