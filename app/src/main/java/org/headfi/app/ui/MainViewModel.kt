@@ -5,16 +5,19 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.headfi.app.data.SessionPreferencesRepository
 import org.headfi.app.model.AppPreferences
 import org.headfi.app.model.BottomBarItem
-import org.headfi.app.model.HeadFiSection
+import org.headfi.app.data.ContentRepository
+import org.headfi.app.data.ForumDraftStore
+import org.headfi.app.net.HeadFiHttpClient
+import coil.imageLoader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.headfi.app.model.PollInterval
 import org.headfi.app.model.SiteLayout
 import org.headfi.app.model.TextSize
@@ -27,107 +30,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = SessionPreferencesRepository(application.applicationContext)
 
-    val preferences: StateFlow<AppPreferences> = repository.preferencesFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = AppPreferences()
-        )
-
-    private val _sessionState = MutableStateFlow(
-        UserSessionState(hasRememberMeCookie = repository.hasRememberMeCookie())
-    )
-    val sessionState: StateFlow<UserSessionState> = _sessionState.asStateFlow()
-
-    private val _currentUrl = MutableStateFlow("https://www.head-fi.org/")
-    val currentUrl: StateFlow<String> = _currentUrl.asStateFlow()
-
-    private val _pageTitle = MutableStateFlow("Head-Fi.org")
-    val pageTitle: StateFlow<String> = _pageTitle.asStateFlow()
-
-    private val _selectedSection = MutableStateFlow(HeadFiSection.HOME)
-    val selectedSection: StateFlow<HeadFiSection> = _selectedSection.asStateFlow()
-
-    private val _isLoading = MutableStateFlow(true)
-    val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
-
-    private val _loadProgress = MutableStateFlow(0)
-    val loadProgress: StateFlow<Int> = _loadProgress.asStateFlow()
-
-    private val _canGoBack = MutableStateFlow(false)
-    val canGoBack: StateFlow<Boolean> = _canGoBack.asStateFlow()
-
-    private val _canGoForward = MutableStateFlow(false)
-    val canGoForward: StateFlow<Boolean> = _canGoForward.asStateFlow()
-
-    private val _networkError = MutableStateFlow<String?>(null)
-    val networkError: StateFlow<String?> = _networkError.asStateFlow()
-
-    /**
-     * True once at least one page has finished loading. Until then there is no
-     * content behind an error, so a failure should take over the whole screen
-     * instead of just showing a banner over a blank WebView.
-     */
-    private val _hasLoadedPage = MutableStateFlow(false)
-    val hasLoadedPage: StateFlow<Boolean> = _hasLoadedPage.asStateFlow()
-
+    private val _preferences = MutableStateFlow(AppPreferences())
+    val preferences = _preferences.asStateFlow()
+    private val _sessionState = MutableStateFlow(UserSessionState())
+    val sessionState = _sessionState.asStateFlow()
     private val _isSessionReady = MutableStateFlow(false)
-    val isSessionReady: StateFlow<Boolean> = _isSessionReady.asStateFlow()
+    val isSessionReady = _isSessionReady.asStateFlow()
+    val history = repository.readingHistory.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val content = ContentRepository(application)
+    private val _accountEpoch = MutableStateFlow(0)
+    val accountEpoch = _accountEpoch.asStateFlow()
+    private var signingOut = false
 
     init {
         viewModelScope.launch {
-            val restored = repository.restoreCookiesIfNeeded()
-            val hasCookie = restored || repository.hasRememberMeCookie()
-            val (savedName, savedAvatar) = repository.savedUserFlow.first()
-            _sessionState.update {
-                it.copy(
-                    hasRememberMeCookie = hasCookie,
-                    username = it.username.ifBlank { savedName },
-                    avatarUrl = it.avatarUrl.ifBlank { savedAvatar }
-                )
+            repository.restoreCookiesIfNeeded()
+            val (savedName, savedAvatar, savedProfile) = repository.savedUserFlow.first()
+            val signedIn = repository.hasRememberMeCookie()
+            _sessionState.value = UserSessionState(
+                hasRememberMeCookie = signedIn,
+                username = if (signedIn) savedName else "",
+                avatarUrl = if (signedIn) savedAvatar else "",
+                profileUrl = if (signedIn) savedProfile else ""
+            )
+            repository.preferencesFlow.collect {
+                _preferences.value = it
+                _isSessionReady.value = true
             }
-            _isSessionReady.value = true
         }
     }
 
     fun onUrlChanged(url: String) {
-        _currentUrl.value = url
-        _selectedSection.value = HeadFiSection.fromUrl(url)
-        viewModelScope.launch {
-            repository.saveLastVisitedUrl(url)
-            repository.syncAndBackupCookies()
-            _sessionState.update {
-                it.copy(hasRememberMeCookie = repository.hasRememberMeCookie())
-            }
+        if (!signingOut) viewModelScope.launch { repository.saveLastVisitedUrl(url) }
+    }
+
+    fun onReadPost(url: String, title: String) {
+        if (!signingOut && preferences.value.rememberLastPage) {
+            viewModelScope.launch { repository.rememberPost(url, title) }
         }
     }
 
-    fun onTitleChanged(title: String) {
-        val cleanTitle = title
-            .replace(" | Headphone Reviews and Discussion - Head-Fi.org", "")
-            .replace("Headphone Reviews and Discussion - Head-Fi.org", "Head-Fi.org")
-            .trim()
-        _pageTitle.value = cleanTitle.ifBlank { "Head-Fi.org" }
-    }
-
-    fun onLoadingStateChanged(loading: Boolean) {
-        _isLoading.value = loading
-        if (!loading) {
-            _hasLoadedPage.value = true
-        }
-    }
-
-    fun onProgressChanged(progress: Int) {
-        _loadProgress.value = progress
-    }
-
-    fun onNavigationStateChanged(canBack: Boolean, canForward: Boolean) {
-        _canGoBack.value = canBack
-        _canGoForward.value = canForward
-    }
-
-    fun onNetworkError(error: String?) {
-        _networkError.value = error
+    fun clearHistory() {
+        viewModelScope.launch { repository.clearReadingHistory() }
     }
 
     fun onXenForoSessionDetected(
@@ -135,59 +79,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         username: String,
         avatarUrl: String,
         unreadAlerts: Int,
-        unreadConversations: Int
+        unreadConversations: Int,
+        profileUrl: String
     ) {
+        if (signingOut) return
         viewModelScope.launch {
+            val previous = sessionState.value
+            val changedUser = isLoggedIn && username.isNotBlank() &&
+                previous.username.isNotBlank() && previous.username != username
+            if ((previous.isSignedIn && !isLoggedIn) || changedUser) {
+                repository.forgetIdentity()
+                clearPrivateState()
+            }
+            if (signingOut) return@launch
             if (isLoggedIn) {
+                if (!previous.isSignedIn) content.invalidateAll()
                 repository.syncAndBackupCookies()
-                if (username.isNotBlank()) {
-                    repository.saveUserIdentity(username, avatarUrl)
-                }
+                if (username.isNotBlank()) repository.saveUserIdentity(username, avatarUrl, profileUrl)
             }
-            // The user is looking at these badges right now, so don't re-notify
-            // for counts they have already seen in the app.
             repository.updateLastNotified(unreadAlerts, unreadConversations)
-            if (unreadAlerts == 0) {
-                HeadFiNotifications.clear(getApplication(), HeadFiNotifications.ID_ALERTS)
-            }
-            if (unreadConversations == 0) {
-                HeadFiNotifications.clear(getApplication(), HeadFiNotifications.ID_CONVERSATIONS)
-            }
-            if (unreadAlerts == 0 && unreadConversations == 0) {
-                HeadFiNotifications.clear(getApplication(), HeadFiNotifications.ID_SUMMARY)
-            }
-            val (savedName, savedAvatar) = repository.savedUserFlow.first()
-            _sessionState.value = UserSessionState(
-                isLoggedIn = isLoggedIn,
-                username = username.ifBlank { savedName },
-                avatarUrl = avatarUrl.ifBlank { savedAvatar },
-                unreadAlerts = unreadAlerts,
-                unreadConversations = unreadConversations,
+            if (unreadAlerts == 0) HeadFiNotifications.clear(getApplication(), HeadFiNotifications.ID_ALERTS)
+            if (unreadConversations == 0) HeadFiNotifications.clear(getApplication(), HeadFiNotifications.ID_CONVERSATIONS)
+            if (unreadAlerts + unreadConversations == 0) HeadFiNotifications.clear(getApplication(), HeadFiNotifications.ID_SUMMARY)
+            if (signingOut) return@launch
+            _sessionState.value = if (isLoggedIn) UserSessionState(
+                isLoggedIn = true,
+                username = username.ifBlank { previous.username },
+                avatarUrl = avatarUrl.ifBlank { if (changedUser) "" else previous.avatarUrl },
+                profileUrl = profileUrl.ifBlank { if (changedUser) "" else previous.profileUrl },
+                unreadAlerts = unreadAlerts, unreadConversations = unreadConversations,
                 hasRememberMeCookie = repository.hasRememberMeCookie()
-            )
+            ) else UserSessionState()
         }
     }
 
     fun onAppPausedOrStopped() {
-        viewModelScope.launch {
-            repository.syncAndBackupCookies()
+        if (!signingOut && _isSessionReady.value && sessionState.value.isSignedIn) {
+            viewModelScope.launch { repository.syncAndBackupCookies() }
+        }
+    }
+
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    private suspend fun clearPrivateState() {
+        content.invalidateAll()
+        val app = getApplication<Application>()
+        _sessionState.value = UserSessionState()
+        _accountEpoch.value++
+        ForumDraftStore.clear(app)
+        withContext(Dispatchers.IO) {
+            runCatching { HeadFiHttpClient.get(app).cache?.evictAll() }
+            runCatching { app.imageLoader.memoryCache?.clear() }
+            runCatching { app.imageLoader.diskCache?.clear() }
+        }
+        with(HeadFiNotifications) {
+            listOf(ID_ALERTS, ID_CONVERSATIONS, ID_WATCHED, ID_SUMMARY).forEach { clear(app, it) }
         }
     }
 
     fun logoutAndClearSession(onComplete: () -> Unit) {
+        if (signingOut) return
+        signingOut = true
         viewModelScope.launch {
-            repository.clearSessionData()
-            // Signing out again should bring the sign-in prompt back.
-            repository.setSignInPromptDismissed(false)
-            repository.updateLastNotified(0, 0)
-            repository.updateLastNotifiedWatchedUrls(emptySet())
-            HeadFiNotifications.clear(getApplication(), HeadFiNotifications.ID_ALERTS)
-            HeadFiNotifications.clear(getApplication(), HeadFiNotifications.ID_CONVERSATIONS)
-            HeadFiNotifications.clear(getApplication(), HeadFiNotifications.ID_WATCHED)
-            HeadFiNotifications.clear(getApplication(), HeadFiNotifications.ID_SUMMARY)
-            _sessionState.value = UserSessionState(hasRememberMeCookie = false)
-            onComplete()
+            try {
+                repository.clearSessionData()
+                repository.setSignInPromptDismissed(false)
+                clearPrivateState()
+                onComplete()
+            } finally {
+                signingOut = false
+            }
         }
+    }
+
+    fun setOriginalStyle(enabled: Boolean) {
+        viewModelScope.launch { repository.setOriginalStyle(enabled) }
     }
 
     fun setThemeMode(mode: ThemeMode) {
@@ -220,6 +185,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSiteLayout(layout: SiteLayout) {
         viewModelScope.launch { repository.setSiteLayout(layout) }
+    }
+
+    fun setMarketGrid(grid: Boolean) {
+        viewModelScope.launch { repository.setMarketGrid(grid) }
     }
 
     fun setNativeReaderEnabled(enabled: Boolean) {

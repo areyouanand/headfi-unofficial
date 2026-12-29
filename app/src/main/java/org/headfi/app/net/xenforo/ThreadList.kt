@@ -17,7 +17,15 @@ data class ThreadSummary(
     /** `/threads/<slug>.<id>/unread`, when the row offers a first-unread route. */
     val unreadUrl: String? = null,
     /** Matched text shown on search results/alerts; null on ordinary thread lists. */
-    val snippet: String? = null
+    val snippet: String? = null,
+    /** Use the server's link for the last post, when one is available. */
+    val lastPostUrl: String? = null,
+    val authorAvatarUrl: String? = null,
+    val authorProfileUrl: String? = null,
+    val lastPosterAvatarUrl: String? = null,
+    val lastPosterProfileUrl: String? = null,
+    val previewImageUrl: String? = null,
+    val lastPostedAtEpoch: Long? = null
 )
 
 data class ThreadListPage(
@@ -28,5 +36,7 @@ data class ThreadListPage(
      * True when this came from an RSS feed: newest threads only, no stickies and
      * no pagination. The UI shows a "verify for the full list" notice.
      */
-    val isPartial: Boolean = false
+    val isPartial: Boolean = false,
+    /** Comes from the forum's own form link, so permissions stay with Head-Fi. */
+    val postThreadUrl: String? = null
 )

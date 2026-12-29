@@ -111,4 +111,6 @@ dependencies {
 
     // JVM-only tests for the XenForo parsers, which take raw HTML strings.
     testImplementation(libs.junit)
+    // Exercise the Android JSON response parser in JVM submission tests.
+    testImplementation("org.json:json:20180813")
 }

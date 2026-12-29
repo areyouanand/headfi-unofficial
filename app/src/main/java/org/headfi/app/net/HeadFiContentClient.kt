@@ -2,11 +2,10 @@ package org.headfi.app.net
 
 import android.content.Context
 import android.util.Log
-import android.webkit.CookieManager
+import org.headfi.app.webview.SiteLinks
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
-import org.headfi.app.data.SessionPreferencesRepository
 import org.headfi.app.net.xenforo.ForumsIndexParser
 import org.headfi.app.net.xenforo.XenForoMarkup
 import java.io.IOException
@@ -15,14 +14,9 @@ import java.io.IOException
  * Fetches Head-Fi pages over HTTP using the WebView's cookies, and classifies
  * the response before any parser sees it.
  *
- * Not a replacement for the WebView yet — this is the read path that Phase 1
- * screens will use, while forms, the reply editor and sign-in stay in the
- * WebView. Nothing here renders UI.
+ * Form pages and unknown routes are handled by the shared website view.
  */
-class HeadFiContentClient(
-    context: Context,
-    private val repository: SessionPreferencesRepository
-) : ContentFetcher {
+class HeadFiContentClient(context: Context) : ContentFetcher {
 
     private val appContext = context.applicationContext
     private val client = HeadFiHttpClient.get(appContext)
@@ -31,6 +25,7 @@ class HeadFiContentClient(
         url: String,
         headers: Map<String, String>
     ): PagePayload = withContext(Dispatchers.IO) {
+        if (!SiteLinks.isSite(url)) return@withContext PagePayload.Unavailable(url, "Open this link in your browser")
         val request = try {
             newBuilder(url, headers).get().build()
         } catch (e: IllegalArgumentException) {
@@ -40,6 +35,9 @@ class HeadFiContentClient(
         try {
             execute(request)
         } catch (e: IOException) {
+            if (headers["Cache-Control"] == "no-store") {
+                return@withContext PagePayload.Unavailable(url, "Network error")
+            }
             // Offline: the OkHttp cache already holds pages this device has read.
             // Authenticated XenForo responses are `private, max-age=0`, so a
             // normal revalidation fails without a network; `only-if-cached` plus
@@ -123,7 +121,7 @@ class HeadFiContentClient(
             "GET /forums/ -> unavailable: ${payload.reason}"
     }
 
-    private suspend fun newBuilder(url: String, headers: Map<String, String>) =
+    private fun newBuilder(url: String, headers: Map<String, String>) =
         okhttp3.Request.Builder()
             .url(url)
             .header("User-Agent", HeadFiUserAgent.mobile(appContext))
@@ -133,15 +131,8 @@ class HeadFiContentClient(
             .apply {
                 headers.forEach { (name, value) -> header(name, value) }
 
-                // The cookie jar covers the normal case. On a cold boot the
-                // cookie database can be trimmed by the OS before the WebView has
-                // run, so fall back to the DataStore vault the app already keeps.
-                val live = runCatching {
-                    CookieManager.getInstance().getCookie(url)
-                }.getOrNull()
-                if (live.isNullOrBlank()) {
-                    repository.cookieHeader()?.let { header("Cookie", it) }
-                }
+                // CookieManager is restored at startup. Do not forward a raw
+                // cookie header to a redirect or to an unrelated image host.
             }
 
     /**
@@ -155,6 +146,7 @@ class HeadFiContentClient(
         url: String,
         fields: Map<String, String>
     ): Boolean = withContext(Dispatchers.IO) {
+        if (!SiteLinks.isSite(url)) return@withContext false
         val body = FormBody.Builder().apply {
             fields.forEach { (name, value) -> add(name, value) }
         }.build()

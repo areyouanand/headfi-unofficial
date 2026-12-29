@@ -39,7 +39,7 @@ object AdBlockEngine {
         "gumgum.com",
         "bidswitch.net",
         "contextweb.com",
-        "DistrictM.io",
+        "districtm.io",
         "media.net"
     )
 

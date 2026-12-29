@@ -58,29 +58,66 @@ object PostBodyParser {
         }
 
         private fun visitElement(element: Element) {
+            if (element.hasClass("bbCodeSpoiler") || element.hasClass("bbCodeInlineSpoiler") ||
+                element.hasClass("bbCodeBlock--spoiler")
+            ) {
+                // Keep spoilers closed until the reader intentionally reveals them on the site.
+                flush()
+                blocks += PostBlock.SiteContent("Reveal spoiler on Head-Fi")
+                return
+            }
             when (element.tagName().lowercase()) {
                 "br" -> appendRaw("\n")
-                "script", "style", "noscript", "iframe", "video", "audio" -> Unit
+                "script", "style", "noscript" -> Unit
+                "iframe", "video", "audio", "embed", "object" -> {
+                    flush()
+                    blocks += PostBlock.SiteContent("Play media on Head-Fi")
+                }
                 "img" -> {
                     val src = imageUrl(element)
                     if (src != null) {
                         flush()
                         blocks += PostBlock.Image(src, element.attr("alt").takeIf { it.isNotBlank() })
+                    } else if (element.hasClass("smilie")) {
+                        appendRaw(element.attr("alt"))
                     }
                 }
 
                 "blockquote" -> {
                     flush()
-                    val content = element.selectFirst(".bbCodeBlock-content") ?: element
-                    val quote = content.text().trim()
-                    if (quote.isNotEmpty()) blocks += PostBlock.Quote(quote)
+                    val content = (element.selectFirst(".bbCodeBlock-content") ?: element).clone()
+                    content.select(".bbCodeBlock-expandLink").remove()
+                    val quote = if (content.selectFirst(SPOILERS) != null) {
+                        content.select(SPOILERS).forEach { it.text("[spoiler]") }
+                        content.text().trim()
+                    } else content.text().trim()
+                    val source = element.attr("data-source").removePrefix("post: ").toIntOrNull()
+                        ?.let(XenForoUrls::postUrl)
+                        ?: element.selectFirst(".bbCodeBlock-title a[href]")?.absUrl("href")
+                            ?.takeIf(XenForoUrls::isSiteUrl)
+                    if (quote.isNotEmpty()) {
+                        blocks += PostBlock.Quote(
+                            quote, element.attr("data-quote").ifBlank { null }, source
+                        )
+                    } else {
+                        blocks += PostBlock.SiteContent("View quoted media on Head-Fi")
+                    }
                 }
 
                 "li" -> {
                     flush()
-                    appendRaw("• ")
+                    appendRaw(
+                        if (element.parent()?.normalName() == "ol") "${element.elementSiblingIndex() + 1}. "
+                        else "• "
+                    )
                     visitChildren(element)
                     appendRaw("\n")
+                }
+
+                "td", "th" -> {
+                    if (text.isNotBlank()) appendRaw("  ·  ")
+                    if (element.normalName() == "th") styled(element, TextSpan.Kind.BOLD)
+                    else visitChildren(element)
                 }
 
                 "p", "div", "section", "table", "tr", "header", "footer", "aside" -> {
@@ -107,7 +144,7 @@ object PostBodyParser {
                     val href = element.absUrl("href").ifBlank { element.attr("href") }
                     val start = text.length
                     visitChildren(element)
-                    if (href.isNotBlank() && text.length > start) {
+                    if ((href.startsWith("https://") || href.startsWith("http://")) && text.length > start) {
                         addSpan(start, text.length, TextSpan.Kind.LINK, href)
                     }
                 }
@@ -146,8 +183,8 @@ object PostBodyParser {
 
         private fun imageUrl(element: Element): String? {
             if (element.hasClass("smilie")) return null
-            val src = element.absUrl("src").ifBlank { element.attr("src") }
-            if (src.isBlank() || src.startsWith("data:")) return null
+            val src = element.absUrl("data-src").ifBlank { element.absUrl("src") }
+            if (!src.startsWith("https://") && !src.startsWith("http://")) return null
             // Emoji and inline smilies are tiny; only real content images matter.
             val width = element.attr("width").toIntOrNull()
             val height = element.attr("height").toIntOrNull()
@@ -155,4 +192,6 @@ object PostBodyParser {
             return XenForoUrls.absolute(src)
         }
     }
+
+    private const val SPOILERS = ".bbCodeSpoiler, .bbCodeInlineSpoiler, .bbCodeBlock--spoiler"
 }

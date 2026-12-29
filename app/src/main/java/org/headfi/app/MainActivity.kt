@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import org.headfi.app.webview.SiteLinks
 import org.headfi.app.ui.HeadFiAppScreen
 import org.headfi.app.ui.MainViewModel
 import org.headfi.app.ui.theme.HeadFiTheme
@@ -76,7 +77,9 @@ class MainActivity : ComponentActivity() {
         extractDeepLink(intent)
 
         setContent {
+            val ready by viewModel.isSessionReady.collectAsState()
             val preferences by viewModel.preferences.collectAsState()
+            if (!ready) return@setContent
 
             HeadFiTheme(
                 themeMode = preferences.themeMode,
@@ -124,10 +127,7 @@ class MainActivity : ComponentActivity() {
 
     private fun extractDeepLink(intent: Intent?) {
         val data = intent?.data ?: return
-        val host = data.host?.lowercase() ?: return
-        if (host == "head-fi.org" || host.endsWith(".head-fi.org")) {
-            incomingDeepLinkUrl = data.toString()
-        }
+        incomingDeepLinkUrl = SiteLinks.internalUrl(data.toString())
     }
 
     private fun launchFileChooser(

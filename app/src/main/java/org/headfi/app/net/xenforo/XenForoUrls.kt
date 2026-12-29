@@ -1,6 +1,7 @@
 package org.headfi.app.net.xenforo
 
 import org.jsoup.nodes.Document
+import org.headfi.app.webview.SiteLinks
 
 /** Site URLs and the small amount of URL arithmetic the parsers need. */
 object XenForoUrls {
@@ -12,12 +13,30 @@ object XenForoUrls {
 
     private val THREAD_ID = Regex("""/threads/(?:[^/]+\.)?(\d+)(?:/|$)""")
     private val FORUM_ID = Regex("""/forums/(?:[^/]+\.)?(\d+)(?:/|$)""")
+    private val POST = Regex("""(?:/posts/|[/#]post-)(\d+)(?=[/?#]|$)""")
+    private val THREAD_ROOT = Regex("""^/threads/(?:[^/]+\.)?\d+(?=/|$)""")
 
-    fun threadId(url: String): Int? = THREAD_ID.find(url)?.groupValues?.get(1)?.toIntOrNull()
+    fun threadId(url: String): Int? = THREAD_ID.find(pathOf(url))?.groupValues?.get(1)?.toIntOrNull()
 
     fun forumId(url: String): Int? = FORUM_ID.find(url)?.groupValues?.get(1)?.toIntOrNull()
 
-    fun isThread(url: String): Boolean = url.contains("/threads/")
+    fun isThread(url: String): Boolean = pathOf(url).startsWith("/threads/")
+
+    fun postId(url: String): Int? {
+        val anchor = url.substringAfter('#', "")
+        val match = POST.matchEntire("#$anchor") ?: POST.find(pathOf(url))
+        return match?.groupValues?.get(1)?.toIntOrNull()
+    }
+
+    /** Use the real thread path for actions even when opening /unread, /post-N or /page-N. */
+    fun threadRoot(url: String): String? {
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+        val root = THREAD_ROOT.find(uri.rawPath ?: return null)?.value ?: return null
+        return "$BASE$root/"
+    }
+
+    /** Form actions and private pages may only target Head-Fi itself. */
+    fun isSiteUrl(url: String): Boolean = SiteLinks.isSite(url)
 
     /** `/forums/<slug>.<id>/` — a single forum, not the index. */
     fun isForum(url: String): Boolean = forumId(url) != null
@@ -61,12 +80,7 @@ object XenForoUrls {
      * `/threads/<slug>.<id>/unread`. Returns null for non-thread URLs.
      */
     fun firstUnreadUrl(threadUrl: String): String? {
-        val path = pathOf(threadUrl).trimEnd('/')
-        if (!path.startsWith("/threads/")) return null
-        val clean = path
-            .replace(Regex("""/page-\d+$"""), "")
-            .removeSuffix("/unread")
-        return "$BASE$clean/unread"
+        return threadRoot(threadUrl)?.plus("unread")
     }
 
     /**
@@ -77,9 +91,14 @@ object XenForoUrls {
      */
     fun pageUrl(url: String, page: Int): String {
         val target = page.coerceAtLeast(1)
-        val query = url.substringAfter('?', "")
+        val cleanUrl = url.substringBefore('#')
+        val query = cleanUrl.substringAfter('?', "")
+        val root = threadRoot(cleanUrl)
+        if (root != null && !query.contains("page=")) {
+            return if (target == 1) root else "${root}page-$target"
+        }
         if (query.isNotEmpty()) {
-            val base = url.substringBefore('?')
+            val base = cleanUrl.substringBefore('?')
             val params = query.split('&')
                 .filter { it.isNotBlank() && !it.startsWith("page=") }
             val withPage = if (target <= 1) params else params + "page=$target"
@@ -99,10 +118,7 @@ object XenForoUrls {
     fun unwatchUrl(threadUrl: String): String = watchUrl(threadUrl)
 
     private fun threadAction(url: String, action: String): String {
-        val clean = pathOf(url)
-            .replace(Regex("""/page-\d+/?$"""), "/")
-            .trimEnd('/')
-        return if (clean.startsWith("/threads/")) "$BASE$clean/$action" else "$BASE/threads/"
+        return threadRoot(url)?.plus(action) ?: "$BASE/threads/"
     }
 
     fun pathOf(url: String): String = runCatching {
@@ -110,13 +126,7 @@ object XenForoUrls {
     }.getOrDefault(url)
 
     /** `/threads/<slug>.<id>/reply` for the given thread URL. */
-    fun replyUrl(threadUrl: String): String {
-        val id = threadId(threadUrl) ?: return absolute("/threads/")
-        val slug = Regex("""/threads/([^/]+)""").find(pathOf(threadUrl))?.groupValues?.get(1)
-            ?: "thread.$id"
-        val clean = slug.substringBefore(".")
-        return "$BASE/threads/$clean.$id/reply"
-    }
+    fun replyUrl(threadUrl: String): String = threadAction(threadUrl, "reply")
 
     fun absolute(url: String): String = when {
         url.isBlank() -> BASE
@@ -205,7 +215,8 @@ object PageNavParser {
     /** Strips `/page-N` and any query so a first/last page can be rebuilt. */
     private fun baseUrl(url: String): String {
         if (url.isBlank()) return XenForoUrls.BASE + "/"
-        val path = url.substringBefore('?').replace(Regex("""/page-\d+/?$"""), "/")
+        XenForoUrls.threadRoot(url)?.let { return it }
+        val path = url.substringBefore('#').substringBefore('?').replace(Regex("""/page-\d+/?$"""), "/")
         return if (path.endsWith("/")) path else "$path/"
     }
 }

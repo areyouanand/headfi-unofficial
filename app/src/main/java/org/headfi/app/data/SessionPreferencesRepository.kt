@@ -20,6 +20,8 @@ import org.headfi.app.model.PollInterval
 import org.headfi.app.model.SiteLayout
 import org.headfi.app.model.TextSize
 import org.headfi.app.model.ThemeMode
+import org.headfi.app.webview.SiteLinks
+import org.headfi.app.net.xenforo.XenForoUrls
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -44,6 +46,7 @@ class SessionPreferencesRepository(private val context: Context) {
         val REMEMBER_LAST_PAGE = booleanPreferencesKey("remember_last_page")
         val LAST_VISITED_URL = stringPreferencesKey("last_visited_url")
         val SAVED_USERNAME = stringPreferencesKey("saved_username")
+        val PROFILE_URL = stringPreferencesKey("profile_url")
         val SAVED_AVATAR_URL = stringPreferencesKey("saved_avatar_url")
         /** Legacy location of the vault; migrated into [SessionKeys] on first use. */
         val COOKIE_BACKUP_JSON = stringPreferencesKey("cookie_backup_json")
@@ -51,8 +54,10 @@ class SessionPreferencesRepository(private val context: Context) {
         val POLL_INTERVAL = stringPreferencesKey("poll_interval")
         val TEXT_SIZE = stringPreferencesKey("text_size")
         val SITE_LAYOUT = stringPreferencesKey("site_layout")
+        val MARKET_GRID = booleanPreferencesKey("market_grid")
         val BOTTOM_BAR_ITEMS = stringPreferencesKey("bottom_bar_items")
         val SIGN_IN_PROMPT_DISMISSED = booleanPreferencesKey("sign_in_prompt_dismissed")
+        val ORIGINAL_STYLE = booleanPreferencesKey("original_style")
         val NATIVE_READER = booleanPreferencesKey("native_reader")
         val LAST_NOTIFIED_ALERTS = intPreferencesKey("last_notified_alerts")
         val LAST_NOTIFIED_CONVERSATIONS = intPreferencesKey("last_notified_conversations")
@@ -60,6 +65,7 @@ class SessionPreferencesRepository(private val context: Context) {
     }
 
     private object SessionKeys {
+        val HISTORY = stringPreferencesKey("reading_progress")
         val COOKIE_BACKUP_JSON = stringPreferencesKey("cookie_backup_json")
     }
 
@@ -79,16 +85,19 @@ class SessionPreferencesRepository(private val context: Context) {
             textSize = TextSize.fromName(prefs[Keys.TEXT_SIZE]),
             blockImages = prefs[Keys.BLOCK_IMAGES] ?: false,
             siteLayout = SiteLayout.fromName(prefs[Keys.SITE_LAYOUT]),
+            marketGrid = prefs[Keys.MARKET_GRID] ?: true,
             bottomBarItems = BottomBarItem.fromNames(prefs[Keys.BOTTOM_BAR_ITEMS]),
             signInPromptDismissed = prefs[Keys.SIGN_IN_PROMPT_DISMISSED] ?: false,
-            nativeReaderEnabled = prefs[Keys.NATIVE_READER] ?: true
+            nativeReaderEnabled = prefs[Keys.NATIVE_READER] ?: true,
+            originalStyle = prefs[Keys.ORIGINAL_STYLE] ?: false
         )
     }
 
-    val savedUserFlow: Flow<Pair<String, String>> = context.dataStore.data.map { prefs ->
-        Pair(
+    val savedUserFlow: Flow<Triple<String, String, String>> = context.dataStore.data.map { prefs ->
+        Triple(
             prefs[Keys.SAVED_USERNAME] ?: "",
-            prefs[Keys.SAVED_AVATAR_URL] ?: ""
+            prefs[Keys.SAVED_AVATAR_URL] ?: "",
+            prefs[Keys.PROFILE_URL] ?: ""
         )
     }
 
@@ -108,8 +117,44 @@ class SessionPreferencesRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.AD_BLOCKER] = enabled }
     }
 
+    suspend fun setOriginalStyle(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.ORIGINAL_STYLE] = enabled }
+    }
+
     suspend fun setRememberLastPage(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.REMEMBER_LAST_PAGE] = enabled }
+        context.dataStore.edit {
+            it[Keys.REMEMBER_LAST_PAGE] = enabled
+            if (!enabled) it.remove(Keys.LAST_VISITED_URL)
+        }
+        if (!enabled) clearReadingHistory()
+    }
+
+    private fun history(prefs: Preferences) = runCatching {
+        val array = JSONArray(prefs[SessionKeys.HISTORY] ?: "[]")
+        (0 until array.length()).map { index ->
+            val entry = array.getJSONObject(index)
+            RecentThread(entry.getString("url"), entry.getString("title"))
+        }.filter { SiteLinks.isSite(it.url) && XenForoUrls.threadId(it.url) != null }
+    }.getOrDefault(emptyList())
+
+    val readingHistory = context.sessionDataStore.data.map(::history)
+
+    suspend fun clearReadingHistory() {
+        context.sessionDataStore.edit { it.remove(SessionKeys.HISTORY) }
+        context.dataStore.edit { it.remove(Keys.LAST_VISITED_URL) }
+    }
+
+    suspend fun rememberPost(url: String, title: String) {
+        if (context.dataStore.data.first()[Keys.REMEMBER_LAST_PAGE] == false) return
+        context.sessionDataStore.edit { prefs ->
+            val next = history(prefs).record(RecentThread(url, title.take(256)))
+            val json = JSONArray()
+            next.forEach { entry ->
+                json.put(JSONObject().put("title", entry.title).put("url", entry.url))
+            }
+            prefs[SessionKeys.HISTORY] = json.toString()
+        }
+        saveLastVisitedUrl(url)
     }
 
     suspend fun setUnreadNotificationsEnabled(enabled: Boolean) {
@@ -130,6 +175,10 @@ class SessionPreferencesRepository(private val context: Context) {
 
     suspend fun setSiteLayout(layout: SiteLayout) {
         context.dataStore.edit { it[Keys.SITE_LAYOUT] = layout.name }
+    }
+
+    suspend fun setMarketGrid(grid: Boolean) {
+        context.dataStore.edit { it[Keys.MARKET_GRID] = grid }
     }
 
     suspend fun setSignInPromptDismissed(dismissed: Boolean) {
@@ -184,14 +233,16 @@ class SessionPreferencesRepository(private val context: Context) {
     }
 
     suspend fun saveLastVisitedUrl(url: String) {
-        if (url.startsWith("https://www.head-fi.org") || url.startsWith("https://head-fi.org")) {
-            context.dataStore.edit { it[Keys.LAST_VISITED_URL] = url }
+        if (url != SiteLinks.HOME && SiteLinks.returnPage(url) == null) return
+        context.dataStore.edit {
+            if (it[Keys.REMEMBER_LAST_PAGE] != false) it[Keys.LAST_VISITED_URL] = url
         }
     }
 
-    suspend fun saveUserIdentity(username: String, avatarUrl: String) {
+    suspend fun saveUserIdentity(username: String, avatarUrl: String, profileUrl: String) {
         context.dataStore.edit {
             it[Keys.SAVED_USERNAME] = username
+            if (profileUrl.isNotBlank()) it[Keys.PROFILE_URL] = profileUrl
             if (avatarUrl.isNotBlank()) {
                 it[Keys.SAVED_AVATAR_URL] = avatarUrl
             }
@@ -216,7 +267,7 @@ class SessionPreferencesRepository(private val context: Context) {
 
     /**
      * Flushes Android WebView's CookieManager to SQLite disk and backs up critical
-     * Head-Fi XenForo authentication cookies (`xf_user`, `xf_session`, `xf_csrf`, `xf_tfa_trust`)
+     * Head-Fi XenForo authentication cookies (`xf_user`, `xf_tfa_trust`)
      * to DataStore with persistent expiration so login survives app restarts and device reboots.
      */
     suspend fun syncAndBackupCookies() = withContext(Dispatchers.IO) {
@@ -240,7 +291,7 @@ class SessionPreferencesRepository(private val context: Context) {
                     val name = trimmed.substring(0, eqIdx).trim()
                     val value = trimmed.substring(eqIdx + 1).trim()
 
-                    if (name.startsWith("xf_") || name.contains("cf_") || name.contains("clearance")) {
+                    if (name == "xf_user" || name == "xf_tfa_trust") {
                         if (name == "xf_user" && value.isNotBlank()) {
                             hasXfUser = true
                         }
@@ -254,10 +305,10 @@ class SessionPreferencesRepository(private val context: Context) {
                 }
             }
 
-            if (hasXfUser && backupArray.length() > 0) {
-                context.sessionDataStore.edit { prefs ->
+            context.sessionDataStore.edit { prefs ->
+                if (hasXfUser && backupArray.length() > 0) {
                     prefs[SessionKeys.COOKIE_BACKUP_JSON] = backupArray.toString()
-                }
+                } else prefs.remove(SessionKeys.COOKIE_BACKUP_JSON)
             }
         }
     }
@@ -293,8 +344,8 @@ class SessionPreferencesRepository(private val context: Context) {
                 val url = item.optString("url", "https://www.head-fi.org")
                 val name = item.optString("name")
                 val value = item.optString("value")
-                if (name.isNotBlank() && value.isNotBlank()) {
-                    cookieManager.setCookie(url, "$name=$value$persistentAttributes")
+                if ((name == "xf_user" || name == "xf_tfa_trust") && value.isNotBlank() && SiteLinks.isSite(url)) {
+                    cookieManager.setCookie(url, "$name=$value$persistentAttributes; HttpOnly")
                     restoredAny = true
                 }
             }
@@ -376,19 +427,31 @@ class SessionPreferencesRepository(private val context: Context) {
     /**
      * Explicitly clears all cookies and saved session backup when the user chooses to log out.
      */
+    suspend fun forgetIdentity() {
+        context.sessionDataStore.edit { it.clear() }
+        context.dataStore.edit {
+            it.remove(Keys.COOKIE_BACKUP_JSON)
+            it.remove(Keys.LAST_VISITED_URL)
+            it.remove(Keys.SAVED_USERNAME)
+            it.remove(Keys.PROFILE_URL)
+            it.remove(Keys.SAVED_AVATAR_URL)
+            it.remove(Keys.LAST_NOTIFIED_WATCHED)
+            it.remove(Keys.LAST_NOTIFIED_ALERTS)
+            it.remove(Keys.LAST_NOTIFIED_CONVERSATIONS)
+        }
+    }
+
     suspend fun clearSessionData() = withContext(Dispatchers.IO) {
         runCatching {
             val cookieManager = CookieManager.getInstance()
-            cookieManager.removeAllCookies(null)
+            withContext(Dispatchers.Main) {
+                kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+                    cookieManager.removeAllCookies { continuation.resumeWith(Result.success(Unit)) }
+                }
+                android.webkit.WebStorage.getInstance().deleteAllData()
+            }
             cookieManager.flush()
-            context.sessionDataStore.edit { prefs ->
-                prefs.remove(SessionKeys.COOKIE_BACKUP_JSON)
-            }
-            context.dataStore.edit { prefs ->
-                prefs.remove(Keys.COOKIE_BACKUP_JSON)
-                prefs.remove(Keys.SAVED_USERNAME)
-                prefs.remove(Keys.SAVED_AVATAR_URL)
-            }
+            forgetIdentity()
         }
     }
 

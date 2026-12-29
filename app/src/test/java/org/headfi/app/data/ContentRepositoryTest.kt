@@ -8,6 +8,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ContentRepositoryTest {
+    @Test
+    fun followsASearchPostRedirectAndKeepsTheSelectedPost() = kotlinx.coroutines.runBlocking {
+        val actual = "https://www.head-fi.org/threads/best-closed.500/page-4"
+        val repository = ContentRepository(FakeFetcher(html(fixture("thread_posts.html"), actual)), null)
+        val result = repository.threadPosts("https://www.head-fi.org/posts/9002/")
+        val page = (result as ContentResult.Ready).value
+        assertEquals(actual, page.pageUrl)
+        assertEquals(9002, page.targetPostId)
+        assertEquals(actual + "#post-9002", page.linkTo(page.posts.last()))
+    }
+
+    @Test
+    fun rejectsForeignFormTargets() = kotlinx.coroutines.runBlocking {
+        val repository = ContentRepository(FakeFetcher(html("")), null)
+        assertEquals(false, repository.react("https://example.org/posts/9/react", "token", 1))
+        assertEquals(false, repository.watchThread("https://example.org/threads/1/watch", "token", false))
+    }
+
 
     private fun fixture(name: String): String =
         checkNotNull(javaClass.classLoader?.getResourceAsStream("fixtures/$name")) {

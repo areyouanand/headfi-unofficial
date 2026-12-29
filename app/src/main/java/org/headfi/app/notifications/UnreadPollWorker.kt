@@ -139,7 +139,7 @@ class UnreadPollWorker(
         // the user *which* thread got a reply, so this reads the watched list.
         // A null result means "unknown" (challenge, network, markup) and must not
         // clear the existing notification.
-        val watchedUnread = runCatching { fetchWatchedUnread(repository) }
+        val watchedUnread = runCatching { fetchWatchedUnread() }
             .onFailure { Log.w(TAG, "Watched-thread poll failed", it) }
             .getOrNull()
 
@@ -165,7 +165,7 @@ class UnreadPollWorker(
                             "New replies in ${fresh.size} watched threads"
                         },
                         body = body,
-                        deepLinkUrl = WATCHED_URL
+                        deepLinkUrl = fresh.singleOrNull()?.let { it.unreadUrl ?: it.url } ?: WATCHED_URL
                     )
                     posted++
                 }
@@ -191,10 +191,8 @@ class UnreadPollWorker(
      * The unread threads in `/watched/threads`, or null when the page could not
      * be read (challenge, network, markup drift).
      */
-    private suspend fun fetchWatchedUnread(
-        repository: SessionPreferencesRepository
-    ): List<ThreadSummary>? {
-        val client = HeadFiContentClient(applicationContext, repository)
+    private suspend fun fetchWatchedUnread(): List<ThreadSummary>? {
+        val client = HeadFiContentClient(applicationContext)
         val payload = client.get(WATCHED_URL)
         val html = (payload as? PagePayload.Html)?.html ?: return null
         return runCatching { ThreadListParser.parse(html, WATCHED_URL) }

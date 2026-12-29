@@ -57,10 +57,23 @@ enum class BottomBarItem(
 
     fun isVisibleTo(signedIn: Boolean): Boolean = signedIn || !requiresSignIn
 
+    internal fun isRootPage(url: String): Boolean {
+        val root = when (this) {
+            WATCHED_THREADS -> QuickDestination.WATCHED_THREADS.url
+            ALERTS -> QuickDestination.ALERTS.url
+            BOOKMARKS -> QuickDestination.BOOKMARKS.url
+            CONVERSATIONS -> QuickDestination.CONVERSATIONS.url
+            else -> section?.url ?: return false
+        }
+        return url.substringBefore('#').trimEnd('/') == root.trimEnd('/')
+    }
+
     /** Compact label for the bottom bar, where space is tight. */
     val shortLabel: String
         get() = when (this) {
-            WHATS_NEW -> "News"
+            WHATS_NEW -> "New"
+            HEAD_GEAR -> "Gear"
+            CLASSIFIEDS -> "Market"
             else -> label
         }
 
@@ -70,7 +83,7 @@ enum class BottomBarItem(
 
         private val SIGNED_IN_ONLY = setOf(WATCHED_THREADS, CONVERSATIONS, BOOKMARKS, ALERTS)
 
-        val DEFAULT: List<BottomBarItem> = listOf(HOME, FORUMS, WHATS_NEW, CLASSIFIEDS)
+        val DEFAULT: List<BottomBarItem> = listOf(HOME, FORUMS, HEAD_GEAR, CLASSIFIEDS)
 
         /** Order is kept exactly as stored, since the user arranges it. */
         fun fromNames(raw: String?): List<BottomBarItem> {

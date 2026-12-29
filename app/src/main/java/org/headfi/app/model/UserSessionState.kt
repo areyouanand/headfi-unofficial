@@ -56,7 +56,8 @@ data class UserSessionState(
     val avatarUrl: String = "",
     val unreadAlerts: Int = 0,
     val unreadConversations: Int = 0,
-    val hasRememberMeCookie: Boolean = false
+    val hasRememberMeCookie: Boolean = false,
+    val profileUrl: String = ""
 ) {
     val totalUnread: Int
         get() = unreadAlerts + unreadConversations
@@ -78,6 +79,7 @@ data class AppPreferences(
     val textSize: TextSize = TextSize.DEFAULT,
     val blockImages: Boolean = false,
     val siteLayout: SiteLayout = SiteLayout.MOBILE,
+    val marketGrid: Boolean = true,
     val bottomBarItems: List<BottomBarItem> = BottomBarItem.DEFAULT,
     val signInPromptDismissed: Boolean = false,
     /**
@@ -85,5 +87,6 @@ data class AppPreferences(
      * off falls back to the WebView, which is the safety net if Head-Fi changes
      * its markup.
      */
-    val nativeReaderEnabled: Boolean = true
+    val nativeReaderEnabled: Boolean = true,
+    val originalStyle: Boolean = false
 )

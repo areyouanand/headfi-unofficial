@@ -1,0 +1,22 @@
+<!doctype html>
+<html data-xf="2.3" data-template="thread_reply" data-logged-in="true" data-csrf="demo-thread-token">
+<head><title>Reply to thread | Head-Fi.org</title></head>
+<body>
+<main class="p-body-pageContent">
+  <h1 class="p-title-value">Reply to thread</h1>
+  <form action="/threads/best-closed.500/add-reply" method="post">
+    <input type="hidden" name="_xfToken" value="demo-form-token">
+    <input type="hidden" name="attachment_hash" value="demo-attachment">
+    <textarea class="input js-editor" name="message" required>[QUOTE="Alice, post: 9001, member: 84"]I like the [B]AKG K371[/B] for travel. What would you pick for a long flight?[/QUOTE]
+
+</textarea>
+    <div data-upload-url="/attachments/upload?type=post&amp;context[thread_id]=500&amp;hash=demo-attachment">
+      <input type="file" name="upload" accept="image/*" multiple>
+    </div>
+    <label><input type="checkbox" name="watch_thread" value="1">Watch this thread</label>
+    <button type="submit" class="js-previewButton">Preview</button>
+    <button type="submit" class="button button--primary">Post reply</button>
+  </form>
+</main>
+</body>
+</html>
